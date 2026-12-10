@@ -101,6 +101,34 @@ _TRAINER_ALIASES_REV: Dict[str, str] = {
 }
 
 
+def _trainer_resolution(name: str) -> Dict[str, Any]:
+    """What a trainer id actually resolves to, for provenance in job_meta.
+
+    ``GEPA-*`` aliases target ``opto.features.gepa``, which only some OpenTrace
+    branches ship; elsewhere they silently resolve to ``ParetobasedPS``. Record
+    the class that ran and flag the fallback, so results are not reported as
+    GEPA when they are not.
+    """
+    algo = _resolve_algorithm(name)
+    if isinstance(algo, type):
+        resolved = f"{algo.__module__}.{algo.__qualname__}"
+    else:
+        resolved = str(algo)
+    fallback = (
+        name in _ALGORITHM_MAP
+        and isinstance(algo, type)
+        and (algo.__module__, algo.__name__) == _GEPA_COMPAT_FALLBACK
+    )
+    out: Dict[str, Any] = {"requested": name, "resolved": resolved, "compat_fallback": bool(fallback)}
+    if fallback:
+        out["note"] = (
+            f"{name} requested but {_ALGORITHM_MAP[name][0]} is not installed; "
+            f"ran {_GEPA_COMPAT_FALLBACK[1]} instead. For GEPA on any OpenTrace version use "
+            "OptimizeAnythingTrainer (OpenTrace experimental optimize_anything or the gepa package)."
+        )
+    return out
+
+
 def _resolve_algorithm(name: str):
     """Resolve a trainer name to an algorithm class or string.
 
@@ -1766,6 +1794,10 @@ class BenchRunner:
             "state_files": state_paths,
             "tb_logdir": tb_rel,
         }
+        try:
+            job_meta["trainer_resolution"] = _trainer_resolution(job.trainer_id)
+        except Exception as exc:
+            job_meta["trainer_resolution"] = {"requested": job.trainer_id, "error": str(exc)}
         evaluation = payload.get("evaluation")
         if isinstance(evaluation, dict):
             write_json(job_artifacts.artifacts_dir / "evaluation.json", evaluation)
@@ -1779,6 +1811,10 @@ class BenchRunner:
                 [{"check": "split_overlap", **(checks.get("split_overlap") or {})}]
                 if (checks.get("split_overlap") or {}).get("ok") is False else []
             ) + list(checks.get("candidate_warnings") or [])
+        if (job_meta.get("trainer_resolution") or {}).get("compat_fallback"):
+            job_meta.setdefault("warnings", []).append(
+                {"check": "trainer_fallback", **job_meta["trainer_resolution"]}
+            )
         write_job_meta(job_artifacts.job_meta, job_meta)
         initial_state = payload.get("initial_state") or {}
         final_state = payload.get("final_state") or {}
