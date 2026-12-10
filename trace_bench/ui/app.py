@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import inspect
 import json
 import os
 import subprocess
@@ -29,6 +32,139 @@ _LEADERBOARD_COLUMNS = [
     "score_test",
     "time_seconds",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Extension point: extra top-level tabs
+# ---------------------------------------------------------------------------
+#
+# Third-party code (a course notebook, a human-in-the-loop optimiser, a
+# project-specific dashboard) can add its own tab next to "Launch Run",
+# "Browse Runs" and "Job Inspector" without patching this file:
+#
+#     from trace_bench.ui import register_ui_tab, launch_ui
+#
+#     @register_ui_tab("Optimise my agent")
+#     def build(gr, ctx):            # ctx.runs_dir, ctx.tasks_root
+#         gr.Markdown("...")
+#
+#     launch_ui("runs")
+#
+# Packages can also expose builders through the ``trace_bench.ui_tabs``
+# entry-point group (``name = "pkg.module:build_fn"``). A builder that raises
+# is isolated: its tab shows the error and the rest of the UI still loads.
+
+TabBuilder = Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class UIContext:
+    """Read-only context handed to extra-tab builders."""
+
+    runs_dir: str
+    tasks_root: str
+
+
+_EXTRA_TABS: "OrderedDict[str, TabBuilder]" = OrderedDict()
+UI_TABS_ENTRY_POINT_GROUP = "trace_bench.ui_tabs"
+
+
+def register_ui_tab(title: str, builder: Optional[TabBuilder] = None):
+    """Register an extra top-level tab; usable directly or as a decorator.
+
+    Registering the same title twice replaces the previous builder, so a
+    notebook cell can be re-run safely.
+    """
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("register_ui_tab: title must be a non-empty string")
+
+    def _register(fn: TabBuilder) -> TabBuilder:
+        if not callable(fn):
+            raise TypeError("register_ui_tab: builder must be callable")
+        _EXTRA_TABS[title] = fn
+        return fn
+
+    if builder is None:
+        return _register
+    return _register(builder)
+
+
+def unregister_ui_tab(title: str) -> bool:
+    """Remove a registered tab. Returns True if it existed."""
+    return _EXTRA_TABS.pop(title, None) is not None
+
+
+def registered_ui_tabs() -> List[Tuple[str, TabBuilder]]:
+    """Return registered tabs in registration order (entry points excluded)."""
+    return list(_EXTRA_TABS.items())
+
+
+def _entry_point_tabs() -> List[Tuple[str, TabBuilder]]:
+    try:
+        from importlib.metadata import entry_points
+    except Exception:  # pragma: no cover - python < 3.8
+        return []
+    try:
+        eps = entry_points()
+        group = eps.select(group=UI_TABS_ENTRY_POINT_GROUP) if hasattr(eps, "select") else eps.get(UI_TABS_ENTRY_POINT_GROUP, [])
+    except Exception:
+        return []
+    out: List[Tuple[str, TabBuilder]] = []
+    for ep in group:
+        try:
+            out.append((ep.name, ep.load()))
+        except Exception as exc:  # keep the UI alive, show the error in the tab
+            def _broken(gr, ctx, _exc=exc, _name=ep.name):
+                raise RuntimeError(f"entry point {_name!r} failed to load: {_exc}")
+            out.append((ep.name, _broken))
+    return out
+
+
+def _call_tab_builder(builder: TabBuilder, gr: Any, ctx: UIContext) -> None:
+    """Call ``builder(gr, ctx)``; one-argument builders get ``builder(gr)``."""
+    try:
+        params = [
+            p for p in inspect.signature(builder).parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+        ]
+        wants_ctx = len(params) >= 2 or any(p.kind == p.VAR_POSITIONAL for p in params)
+    except (TypeError, ValueError):
+        wants_ctx = True
+    if wants_ctx:
+        builder(gr, ctx)
+    else:
+        builder(gr)
+
+
+def _resolve_extra_tabs(
+    extra_tabs: Optional[Sequence[Tuple[str, TabBuilder]]],
+    include_registered: bool = True,
+) -> List[Tuple[str, TabBuilder]]:
+    merged: "OrderedDict[str, TabBuilder]" = OrderedDict()
+    if include_registered:
+        for title, fn in _entry_point_tabs():
+            merged[title] = fn
+        for title, fn in _EXTRA_TABS.items():
+            merged[title] = fn
+    for title, fn in extra_tabs or []:
+        merged[title] = fn
+    return list(merged.items())
+
+
+def _build_extra_tabs(gr: Any, tabs: List[Tuple[str, TabBuilder]], ctx: UIContext) -> List[str]:
+    """Build each extra tab in isolation. Returns the titles that failed."""
+    failed: List[str] = []
+    for title, builder in tabs:
+        with gr.Tab(title):
+            try:
+                _call_tab_builder(builder, gr, ctx)
+            except Exception as exc:
+                failed.append(title)
+                gr.Markdown(
+                    f"**This tab failed to build.** `{type(exc).__name__}: {exc}`\n\n"
+                    "The other tabs are unaffected."
+                )
+    return failed
 
 
 # ---------------------------------------------------------------------------
@@ -550,25 +686,29 @@ def _resume_run(
 # ---------------------------------------------------------------------------
 
 
-def launch_ui(
+def build_ui(
     runs_dir: str,
     tasks_root: Optional[str] = None,
-    share: bool = False,
-    port: Optional[int] = None,
-) -> int:
+    extra_tabs: Optional[Sequence[Tuple[str, TabBuilder]]] = None,
+    include_registered_tabs: bool = True,
+):
+    """Build the Gradio Blocks app without launching it.
+
+    Returns ``None`` when Gradio is not installed. ``extra_tabs`` is a list of
+    ``(title, builder)`` added after the built-in tabs, on top of the tabs
+    registered with :func:`register_ui_tab` and the ``trace_bench.ui_tabs``
+    entry points (set ``include_registered_tabs=False`` to ignore those).
+    """
     gr = _import_gradio()
     if gr is None:
-        print("Gradio is not installed. Install with: pip install gradio")
-        return 1
+        return None
 
     initial_runs_dir = runs_dir or "runs"
     initial_tasks_root = tasks_root or _default_tasks_root()
     initial_configs_dir = _default_configs_dir()
     initial_configs = _list_configs(initial_configs_dir)
-
-    # Auto-detect Colab for share
-    if not share and "google.colab" in sys.modules:
-        share = True
+    tabs_to_add = _resolve_extra_tabs(extra_tabs, include_registered_tabs)
+    tab_ctx = UIContext(runs_dir=initial_runs_dir, tasks_root=initial_tasks_root)
 
     # --- Internal callbacks ---
 
@@ -1076,6 +1216,10 @@ def launch_ui(
                     outputs=[job_dir, job_meta, job_results, events_head, tb_dir, stdout_tail, initial_state, best_state, final_state, state_history, initial_state_json],
                 )
 
+            # ========== Extra tabs (register_ui_tab / entry points) ==========
+            demo.trace_bench_failed_tabs = _build_extra_tabs(gr, tabs_to_add, tab_ctx)
+            demo.trace_bench_extra_tabs = [title for title, _ in tabs_to_add]
+
         # MLflow status
         try:
             import mlflow  # noqa: F401
@@ -1087,6 +1231,25 @@ def launch_ui(
         except Exception:
             gr.Markdown("MLflow not installed. UI works without it.")
 
+    return demo
+
+
+def launch_ui(
+    runs_dir: str,
+    tasks_root: Optional[str] = None,
+    share: bool = False,
+    port: Optional[int] = None,
+    extra_tabs: Optional[Sequence[Tuple[str, TabBuilder]]] = None,
+) -> int:
+    demo = build_ui(runs_dir, tasks_root=tasks_root, extra_tabs=extra_tabs)
+    if demo is None:
+        print("Gradio is not installed. Install with: pip install gradio")
+        return 1
+
+    # Auto-detect Colab for share
+    if not share and "google.colab" in sys.modules:
+        share = True
+
     launch_kwargs: Dict[str, Any] = {"share": share}
     if port is not None:
         launch_kwargs["server_port"] = port
@@ -1094,4 +1257,11 @@ def launch_ui(
     return 0
 
 
-__all__ = ["launch_ui"]
+__all__ = [
+    "UIContext",
+    "build_ui",
+    "launch_ui",
+    "register_ui_tab",
+    "registered_ui_tabs",
+    "unregister_ui_tab",
+]
