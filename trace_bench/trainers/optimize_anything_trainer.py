@@ -268,7 +268,11 @@ class OptimizeAnythingTrainer(_TrainerBase):  # type: ignore[misc]
                 refl_kwargs["custom_candidate_proposer"] = proposer
                 refl_kwargs["reflection_lm"] = None
             else:
+                from trace_bench.llm import DEFAULT_OPENROUTER_MODEL, openrouter_reasoning_kwargs
+
                 refl_kwargs["reflection_lm"] = reflection_lm or os.environ.get("TRACE_LITELLM_MODEL", "gpt-4o")
+                if refl_kwargs["reflection_lm"] == DEFAULT_OPENROUTER_MODEL:
+                    refl_kwargs["reflection_lm_kwargs"] = openrouter_reasoning_kwargs(DEFAULT_OPENROUTER_MODEL, "high")
             if reflection_minibatch_size:
                 refl_kwargs["reflection_minibatch_size"] = int(reflection_minibatch_size)
             config = mod.GEPAConfig(engine=mod.EngineConfig(**engine_kwargs),
@@ -304,7 +308,9 @@ class OptimizeAnythingTrainer(_TrainerBase):  # type: ignore[misc]
         try:
             from opto.utils.llm import LiteLLM
 
-            kwargs["llm"] = LiteLLM(model=os.environ.get("TRACE_LITELLM_MODEL", "gpt-4o"))
+            from trace_bench.runner import _make_optimizer_litellm
+
+            kwargs["llm"] = _make_optimizer_litellm(LiteLLM, os.environ.get("TRACE_LITELLM_MODEL", "gpt-4o"))
         except Exception:
             pass
         return TraceOptimizerBackend(optimizer_kwargs=kwargs)

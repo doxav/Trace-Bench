@@ -175,3 +175,26 @@ def test_benchrunner_stub_run(tmp_path):
     assert all(r["status"] == "ok" for r in rows.values())
     assert rows["PrioritySearch"]["score_val_final"] > rows["PrioritySearch"]["score_val_initial"]
     assert rows["OptimizeAnythingTrainer"]["score_val_final"] > rows["OptimizeAnythingTrainer"]["score_val_initial"]
+
+
+def test_openrouter_reasoning_is_scoped_to_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RAG and optimiser must send different reasoning options even on the same model."""
+    from unittest.mock import Mock
+    from opto.utils import llm as opto_llm
+    from trace_bench.examples import rag_research_team as rag
+    from trace_bench.llm import DEFAULT_OPENROUTER_MODEL, with_openrouter_reasoning
+    from trace_bench.runner import _make_optimizer_litellm
+
+    agent = Mock()
+    monkeypatch.setattr(rag, "load_corpus", lambda _path: _FakeCorpus())
+    monkeypatch.setattr(opto_llm, "LLM", lambda **kwargs: agent)
+    client = rag.build_trace_problem(agent_model=DEFAULT_OPENROUTER_MODEL)["param"].llm
+    client(messages=[])
+    agent.assert_called_once_with(messages=[], extra_body={"reasoning": {"effort": "none"}})
+
+    optimizer = Mock()
+    _make_optimizer_litellm(lambda **kwargs: optimizer, DEFAULT_OPENROUTER_MODEL)(messages=[])
+    optimizer.assert_called_once_with(messages=[], extra_body={"reasoning": {"effort": "high"}})
+    assert with_openrouter_reasoning(agent, "local/model", "none") is agent
+    with pytest.raises(ValueError, match="effort"):
+        with_openrouter_reasoning(agent, DEFAULT_OPENROUTER_MODEL, "unknown")

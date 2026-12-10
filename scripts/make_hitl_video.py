@@ -32,6 +32,7 @@ from typing import Any, Dict, Iterator, List, Optional
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+os.environ["MPLBACKEND"] = "Agg"  # Gradio renders plots from a server thread.
 for _var in ("NO_PROXY", "no_proxy"):  # the local UI must not go through an HTTP proxy
     os.environ[_var] = ",".join(x for x in (os.environ.get(_var, ""), "127.0.0.1", "localhost") if x)
 
@@ -54,7 +55,7 @@ class DemoUI:
         from trace_bench.ui.setup_tab import default_session, setup_tab_builder, task_parameters
 
         self.runs_dir, self.mode = runs_dir, mode
-        self.build = lambda: self._bundle(build_trace_problem())
+        self.build = lambda: self._bundle(build_trace_problem(agent_model=os.getenv("TB_AGENT_MODEL") or None))
         bundle = self.build()
         team, case = bundle["param"], bundle["train_dataset"]["infos"][0]
         note = team(case["question"]).data
@@ -89,8 +90,10 @@ class DemoUI:
         else:
             from opto.utils.llm import LiteLLM
 
-            b["param"].llm = LiteLLM()
-            b["stub_optimizer_llm"] = LiteLLM()
+            from trace_bench.llm import with_openrouter_reasoning
+
+            optimizer = LiteLLM(model=os.getenv("TRACE_LITELLM_MODEL"))
+            b["optimizer_llm"] = with_openrouter_reasoning(optimizer, optimizer.model_name, "high")
         return b
 
     def start(self, session: Dict[str, Any]) -> str:
@@ -102,7 +105,7 @@ class DemoUI:
                 b = self.build()
                 base = self._val(b)
                 ledger = UsageLedger(limits={"team_run": 48})
-                res = run_session(b, session, gate=self.gate, optimizer_llm=b["stub_optimizer_llm"], ledger=ledger)
+                res = run_session(b, session, gate=self.gate, optimizer_llm=b.get("optimizer_llm", b["stub_optimizer_llm"]), ledger=ledger)
                 self.result.update(res, val_before=base, val_after=self._val(b), prompts=b["param"].prompts())
                 self._write_run(session)
             except Exception as exc:

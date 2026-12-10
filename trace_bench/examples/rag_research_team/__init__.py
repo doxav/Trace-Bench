@@ -28,6 +28,8 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from trace_bench.llm import with_openrouter_reasoning
+
 from .agent import PROMPTS, ResearchTeam, run_pipeline
 from .corpus import load_corpus
 from .metrics import METRICS, NoteGuide, score_note
@@ -99,15 +101,21 @@ def build_trace_problem(
     objective_minimize: Optional[List[str]] = None,
     replay_observations: bool = False,
     include_test: bool = False,
+    agent_model: Optional[str] = None,
     **_ignored: Any,
 ) -> Dict[str, Any]:
     corpus = load_corpus(data_dir)
-    try:
-        from opto.utils.llm import LLM
+    from opto.utils.llm import LLM
 
-        llm = LLM()
-    except Exception:  # no backend configured: stub mode still works
-        llm = None
+    if agent_model:
+        llm = LLM(backend="LiteLLM", model=agent_model)
+    else:
+        try:
+            llm = LLM()
+        except Exception:  # no backend configured: stub mode still works
+            llm = None
+    if llm is not None:
+        llm = with_openrouter_reasoning(llm, agent_model or getattr(llm, "model_name", "") or "", "none")
     team = ResearchTeam(corpus, llm=llm, prompts=prompts, top_k=int(top_k), trace_strategy=trace_strategy)
     train, val, test = load_cases("train"), load_cases("validate"), load_cases("test")
     if replay_observations:

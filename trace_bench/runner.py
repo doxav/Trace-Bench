@@ -320,6 +320,10 @@ def _make_optimizer_litellm(litellm_cls: Any, model: str) -> Any:
         if "mm_beta" not in str(exc):
             raise
         llm = litellm_cls(model=model)
+    from trace_bench.llm import DEFAULT_OPENROUTER_MODEL, with_openrouter_reasoning
+
+    if model == DEFAULT_OPENROUTER_MODEL:
+        return with_openrouter_reasoning(llm, model, "high")
     if _uses_max_completion_tokens(model):
         return _MaxCompletionTokensLLM(llm)
     return llm
