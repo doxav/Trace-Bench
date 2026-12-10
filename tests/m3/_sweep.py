@@ -22,6 +22,7 @@ import signal
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Tuple
 
+os.environ.setdefault("TRACE_BENCH_RAG_DOWNLOAD", "0")  # sweeps never fetch task data
 TASKS_ROOT = "benchmarks/LLM4AD/benchmark_tasks"
 _SLOW = {"llm4ad:optimization/bp_2d_construct", "llm4ad:optimization/bp_1d_construct",
          "llm4ad:optimization/pymoo_moead", "llm4ad:optimization/tsp_gls_2O"}
@@ -148,8 +149,8 @@ def load_bundle(task_id: str, eval_kwargs: Dict[str, Any] | None = None):
     try:
         with offline_hf(), time_limit(60):
             b = load_task_bundle(task_id, TASKS_ROOT, eval_kwargs=kwargs)
-    except (ImportError, ModuleNotFoundError, _Timeout, NotImplementedError):
-        return None
+    except (ImportError, ModuleNotFoundError, _Timeout, NotImplementedError, FileNotFoundError):
+        return None  # FileNotFoundError: task data not available offline (e.g. internal:rag_research_team)
     except Exception as exc:  # dependency/runtime problems unrelated to the tested code
         if "ProxyError" in type(exc).__name__ or "DependencyNotInstalled" in type(exc).__name__:
             return None

@@ -36,6 +36,7 @@ _INTERNAL_TASKS = {
     "internal:multiobjective_convex": "multiobjective_convex",
     "internal:multiobjective_bbeh": "multiobjective_bbeh",
     "internal:multiobjective_gsm8k": "multiobjective_gsm8k",
+    "internal:rag_research_team": "rag_research_team",
 }
 
 _TRAINER_ALIASES = {
