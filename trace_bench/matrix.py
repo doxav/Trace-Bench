@@ -95,7 +95,7 @@ def expand_matrix(config: RunConfig) -> List[JobSpec]:
         for trainer in config.trainers:
             variants = trainer.params_variants or [{}]
             for params in variants:
-                for seed in config.seeds:
+                for seed in trainer.seeds or config.seeds:
                     resolved = resolve_job_kwargs(task, trainer, params)
                     job_id = compute_job_id(task.id, trainer.id, resolved, seed)
                     jobs.append(

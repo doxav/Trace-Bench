@@ -1188,6 +1188,7 @@ def _trainer_config_to_dict(tc: TrainerConfig) -> Dict[str, Any]:
     """Serialize TrainerConfig to a pickle/JSON-safe dict."""
     return {
         "id": tc.id,
+        **({"seeds": tc.seeds} if tc.seeds is not None else {}),
         "params_variants": [dict(p) for p in tc.params_variants],
         "optimizer": tc.optimizer,
         "optimizer_kwargs": dict(tc.optimizer_kwargs or {}),
@@ -1203,6 +1204,7 @@ def _trainer_config_from_dict(d: Dict[str, Any]) -> TrainerConfig:
     return TrainerConfig(
         id=d["id"],
         params_variants=d.get("params_variants", [{}]),
+        seeds=d.get("seeds"),
         optimizer=d.get("optimizer"),
         optimizer_kwargs=d.get("optimizer_kwargs", {}),
         guide=d.get("guide"),

@@ -91,6 +91,7 @@ fields:
 
 | Field | Purpose |
 |-------|---------|
+| `seeds` | Optional non-empty list of distinct integer seeds for this trainer. Defaults to the run-level `seeds`. |
 | `params_variants` | List of param dicts. Each variant produces separate jobs. Falls back to a single `params`/`trainer_kwargs` dict. |
 | `optimizer` | Class name of an optimizer to use |
 | `optimizer_kwargs` | Kwargs passed to the optimizer |

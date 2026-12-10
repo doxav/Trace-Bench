@@ -2,6 +2,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from trace_bench.config import RunConfig, load_config
 from trace_bench.matrix import compute_job_id, expand_matrix
 from trace_bench.runner import BenchRunner
@@ -20,6 +22,21 @@ def test_expand_matrix_counts():
     )
     jobs = expand_matrix(cfg)
     assert len(jobs) == 4
+
+
+def test_trainer_seeds_override_global_seeds() -> None:
+    """One trainer can use fewer seeds while preserving reusable job IDs."""
+    config = {"tasks": ["internal:numeric_param"], "trainers": ["PrioritySearch", "NoOpTrainer"], "seeds": [1, 2]}
+    original = expand_matrix(RunConfig.from_dict(config))
+    config["trainers"][0] = {"id": "PrioritySearch", "seeds": [1]}
+    reduced = RunConfig.from_dict(config)
+    assert [j.job_id for j in expand_matrix(RunConfig.from_dict(reduced.snapshot()))] == [
+        original[i].job_id for i in (0, 2, 3)
+    ]
+    for invalid in ([], [1, 1], "12", [True]):
+        config["trainers"][0]["seeds"] = invalid
+        with pytest.raises(ValueError, match="seeds"):
+            RunConfig.from_dict(config)
 
 
 def test_job_id_stable():

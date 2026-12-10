@@ -70,10 +70,15 @@ class DemoUI:
         self.result: Dict[str, Any] = {}
         session = default_session("internal:rag_research_team", task_parameters(team),
                                    ["supported_coverage", "citation_validity", "words"])
-        session.update(mode=mode, steps=4, candidates=3, batch_size=2, run_role="team_run",
+        result_file = runs_dir / "results.json"
+        compact = result_file.exists() and json.loads(result_file.read_text()).get("compact_finish", False)
+        self.steps, self.candidates = (1, 1) if compact else (4, 3)
+        session.update(mode=mode, steps=self.steps, candidates=self.candidates, batch_size=1 if compact else 2, run_role="team_run",
                        trainers=["PrioritySearch", "OptimizeAnythingTrainer", "NoOpTrainer"],
                        objective={"mode": "scalar", "minimize": ["words"],
                                   "weights": {"supported_coverage": 1.0, "citation_validity": 0.5, "words": 0.002}})
+        if compact:
+            session.update(trainers=["PrioritySearch", "NoOpTrainer"], seeds=[1])
         register_ui_tab("Optimisation setup", setup_tab_builder(
             "internal:rag_research_team", team, metrics=["supported_coverage", "citation_validity", "words"],
             sample=sample, on_start=self.start, session=session,
@@ -230,7 +235,7 @@ class Driver:
         self.click("Show benchmark config")
         self.wait(3.0)
         self.scroll(-2000)
-        self.caption("Start: 4 steps × 3 proposals, budget 48 team runs. The session waits for the human.", 0.5)
+        self.caption(f"Start session with steps = {self.ui.steps} and proposals per step = {self.ui.candidates}. The reviewer answers in the Human review tab.", 0.5)
         self.click("Start session")
         self.wait(1.5)
 
@@ -257,9 +262,10 @@ class Driver:
                 continue
             if d.kind == "feedback":
                 case = (d.payload.get("info") or {}).get("id", "?")
-                self.caption(f"Feedback request (step {d.step}, case {case}): the machine feedback is the draft. "
-                             "The reviewer adds targeted instructions: [writer] …, [planner] …", 2.5)
-                self.type_into("Your answer", str(scripted_reviewer(d)))
+                answer = scripted_reviewer(d) or "[writer] Preserve the supported facts and verify each factual sentence against its source."
+                self.caption(f"Feedback request (step {d.step}, case {case}): the reviewer reads the draft "
+                             "and types an instruction for the next proposal.", 2.5)
+                self.type_into("Your answer", answer)
             else:
                 scores = [round(float(o["score"]), 2) for o in d.payload.get("options", [])]
                 pick = scripted_reviewer(d)
@@ -278,18 +284,13 @@ class Driver:
         self.caption(f"Session done: validation {r.get('val_before', 0):.2f} → {r.get('val_after', 0):.2f}, "
                      f"{r['usage']['team_run']['calls']} team runs, {r['decisions']['requests']} human decisions.", 4.0)
         self.tab("Compare")
-        self.caption("Compare tab: the notebook's benchmark (trainers × auto / human-replayed × seeds).", 0.5)
+        self.caption("Compare tab: validation scores from the notebook benchmark.", 0.5)
         runs = self.panel().get_by_label("Run", exact=True)
-        runs.click()
-        self.wait(0.6)
-        options = self.page.get_by_role("option")
-        texts = [options.nth(i).inner_text().strip() for i in range(options.count())]
-        target = self.bench_run if self.bench_run in texts else (texts[-1] if texts else None)
-        if target:
-            self.page.get_by_role("option", name=target, exact=True).first.click()
+        runs.fill(self.bench_run)
+        self.page.get_by_role("option").filter(has_text=self.bench_run).click()
+        self.panel().get_by_text("NoOpTrainer", exact=True).first.wait_for()
         self.wait(2.5)
-        self.caption("aggregate.csv per trainer and variant: mean ± CI over seeds, gain, time. "
-                     "Pareto and paired per-case comparisons below.", 5.0)
+        self.caption("Benchmark results by trainer and variant: validation scores, gain and elapsed time.", 5.0)
         self.scroll(450)
         self.wait(4.0)
         self.caption("", 0)
@@ -461,7 +462,7 @@ def assemble(runs_dir: Path, recording: Path, out: Path, duration: float, mode: 
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(recording), "-vf",
                     f"setpts=PTS/{speed:.4f},fps={FPS},scale={W}:{H},format=yuv420p", "-an", *ENC, str(tmp)], check=True)
     tmp.rename(rec)
-    fig_s = max(6.0, min(14.0, (budget - _duration(rec)) / 3))
+    fig_s = max(6.0, (budget - _duration(rec)) / 3)
     note = "offline stand-ins (stub mode): shows the pipeline, not LLM scores" if mode == "stub" else f"mode: {mode}"
     scenes = [_still(_title_card(work / "01.png", [
         "Trace-Bench · notebook 11 · task internal:rag_research_team",
@@ -474,7 +475,7 @@ def assemble(runs_dir: Path, recording: Path, out: Path, duration: float, mode: 
                                 [f"auto {sess.get('auto', {}).get('val_score', float('nan')):.2f} vs human "
                                  f"{sess.get('human', {}).get('val_score', float('nan')):.2f} (same budget, same optimiser)"]),
         "slide2_benchmark.png": ("Benchmark · trainers × variants × seeds",
-                                 ["auto vs replayed human feedback, writer-only targets, NoOp control"]),
+                                 ["Automatic PrioritySearch and NoOp control, seed 1" if res.get("compact_finish") else "auto vs replayed human feedback, writer-only targets, NoOp control"]),
         "slide3_test.png": ("Test split, opened once after freezing",
                             [f"frozen: {res.get('frozen', {}).get('name', '?')} · paired per case vs baseline"]),
     }

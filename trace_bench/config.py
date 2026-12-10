@@ -86,6 +86,16 @@ class TrainerConfig:
     guide_kwargs: Dict[str, Any] = field(default_factory=dict)
     logger: Optional[str] = None
     logger_kwargs: Dict[str, Any] = field(default_factory=dict)
+    seeds: Optional[List[int]] = None
+
+    def __post_init__(self) -> None:
+        """Reject ambiguous overrides before creating jobs with duplicate identifiers."""
+        if self.seeds is not None and (
+            not isinstance(self.seeds, list) or not self.seeds
+            or any(type(seed) is not int for seed in self.seeds)
+            or len(set(self.seeds)) != len(self.seeds)
+        ):
+            raise ValueError(f"{self.id}: seeds must be a non-empty list of distinct integers")
 
 
 @dataclass
@@ -177,6 +187,7 @@ class RunConfig:
             trainers.append(
                 TrainerConfig(
                     id=str(trainer_id),
+                    seeds=item.get("seeds"),
                     params_variants=normalized_variants,
                     optimizer=item.get("optimizer"),
                     optimizer_kwargs=_as_dict(item.get("optimizer_kwargs")),
@@ -231,6 +242,7 @@ class RunConfig:
             "trainers": [
                 {
                     "id": trainer.id,
+                    **({"seeds": list(trainer.seeds)} if trainer.seeds is not None else {}),
                     "params_variants": [dict(p) for p in trainer.params_variants],
                     "optimizer": trainer.optimizer,
                     "optimizer_kwargs": dict(trainer.optimizer_kwargs),
