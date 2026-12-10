@@ -166,3 +166,35 @@ def test_benchrunner_feedback_wrappers_and_replay(tmp_path):
     assert noop["status"] == "failed" and "replay" in noop["feedback"]
     kw = resolve_trainer_kwargs({"feedback_template": "raw", "human_feedback": {}, "num_steps": 1}, "NoOpTrainer")
     assert "feedback_template" not in kw and "human_feedback" not in kw
+
+
+def test_run_session_from_setup_config():
+    """The setup tab's session config drives the loop: targets, policies, multi-metric scoring."""
+    from opto.trainer.guide import Guide
+
+    from trace_bench.hitl_loop import run_session, weighted_scalarizer
+    from trace_bench.ui.setup_tab import default_session, task_parameters
+
+    model, guide, opt = _toy_model()
+
+    class Metrics(Guide):  # score dict: closeness to 10, and a size to minimise
+        def get_feedback(self, task, response, info, **kw):
+            return guide.get_feedback(task, response, info)
+
+        def get_score_dict(self, task, response, info, **kw):
+            v = getattr(response, "data", response)
+            return {"close": -abs(10 - v), "size": float(v)}
+
+    bundle = {"param": model, "guide": Metrics(), "train_dataset": {"inputs": [0, 1], "infos": [{"id": "a"}, {"id": "b"}]}}
+    session = default_session("toy", task_parameters(model), ["close", "size"])
+    session.update(steps=1, candidates=2, batch_size=1, human_selection={"policy": "each_step", "top_k": 3})
+    picks = []
+    gate = HumanGate(responder=lambda d: picks.append(d.payload["options"]) or d.draft)
+    res = run_session(bundle, session, gate=gate, optimizer=opt)
+    assert res["final"] == {"x": 2} and len(picks[0]) == 3
+    # size weighted heavily as a cost: keeping x=0 wins
+    model, guide, opt = _toy_model()
+    bundle["param"] = model
+    session["objective"] = {"mode": "weighted", "weights": {"close": 1.0, "size": 5.0}, "minimize": ["size"]}
+    assert run_session(bundle, session, optimizer=opt)["final"] == {"x": 0}
+    assert weighted_scalarizer({"a": 2, "b": 1}, ["b"])({"a": 1.0, "b": 3.0}) == -1.0

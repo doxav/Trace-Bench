@@ -59,6 +59,7 @@ def default_session(task_id: str, parameters: Sequence[Dict[str, Any]], metrics:
         "human_feedback": {"policy": "never", "k": 1, "patience": 2, "threshold": 0.5},
         "human_selection": {"policy": "never", "top_k": 3, "margin": 0.02},
         "candidates": 3,
+        "batch_size": 2,
         "steps": 4,
         "trainers": ["PrioritySearch"],
         "seeds": [1, 2, 3],
