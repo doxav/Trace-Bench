@@ -16,10 +16,15 @@ Options:
 |------|---------|---------|
 | `--runs-dir` | `runs` | Root directory that holds run output folders |
 | `--tasks-root` | auto-detected | Path to benchmark task definitions |
-| `--share` | `False` | Create a public Gradio link (auto-enabled on Colab) |
+| `--share` | `False` | Create a public Gradio link |
 | `--port` | Gradio default | Override the server port |
 
 The UI opens three tabs: **Launch Run**, **Browse Runs**, and **Job Inspector**.
+
+Keep this UI private. Anyone with access can launch paid jobs and read or
+write files on the runtime. In Colab, the [DEA notebook](../notebooks/10_dea_openrouter.ipynb)
+uses the kernel port proxy with the CLI. When calling the Python API directly
+in Colab, pass `share=False` to disable automatic public sharing.
 
 ---
 
@@ -32,9 +37,10 @@ The right panel sets execution overrides and shows live results.
 
 ### LLM setup
 
-Choose a **provider** (`openai`, `openrouter`, or `custom`). The base URL,
-API key field, and model placeholder update automatically. API keys entered
-here are applied as environment variables for the duration of the run.
+Choose a **provider** (`openai`, `openrouter`, or `custom`). The base URL and
+model placeholder update automatically. Leave the key blank to use the
+server environment, such as `OPENROUTER_API_KEY`. A manual override updates
+the UI process environment and may affect subsequent runs.
 
 ### Task and trainer discovery
 
@@ -50,9 +56,12 @@ Select one of three sources via the **config source** radio:
 - **upload** -- drag-and-drop a local YAML/JSON file.
 - **editor** -- write or modify YAML directly in the code editor.
 
-Click **Build config from selected Methods/Tasks** to auto-generate a config
-from the checkbox selections. The editor always shows the final YAML that will
-be executed.
+Click **Build config from selected Methods/Tasks** to generate a config from
+the checkbox selections. Select **editor** to run the edited YAML. For DEA,
+choose the `dea` bench filter, select `dea:demo` and a trainer, then set
+**mode override** to `stub` for an offline check. Add dataset and scoring
+options under each task's `eval_kwargs`. The **picker** and **upload**
+sources read their files directly and ignore editor changes.
 
 ![Config Editor](assets/ui-launch-config-editor.png)
 

@@ -325,7 +325,10 @@ def _apply_model_state(model: Any, state: Dict[str, Any]) -> None:
         value = (state.get("parameter") or {}).get("value")
         if value is not None:
             try:
-                model.data = value
+                if hasattr(model, "_set"):
+                    model._set(value)
+                else:
+                    model.data = value
             except Exception:
                 pass
     elif hasattr(model, "parameters"):
@@ -338,7 +341,11 @@ def _apply_model_state(model: Any, state: Dict[str, Any]) -> None:
             value = entry.get("value")
             if idx is not None and value is not None and idx < len(params):
                 try:
-                    params[idx].data = value
+                    node = params[idx]
+                    if hasattr(node, "_set"):
+                        node._set(value)  # Trace nodes expose a read-only data property.
+                    else:
+                        node.data = value
                 except Exception:
                     pass
 
@@ -405,7 +412,7 @@ def _extract_response(model: Any, input_value: Any) -> Any:
     return getattr(model, "data", model)
 
 
-def _stub_bundle(bundle: Dict[str, Any], mode: str) -> None:
+def _stub_bundle(bundle: Dict[str, Any], mode: str, artifacts_dir: Path | None = None) -> None:
     """Replace param.llm with a DummyLLM when mode is 'stub'.
 
     Must be called before any evaluation (including the initial score snapshot)
@@ -413,6 +420,9 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str) -> None:
     dict is shared between the initial eval, training, and final eval, so a
     single call here covers all three.
     """
+    set_context = getattr(bundle.get("guide"), "set_trace_bench_context", None)
+    if callable(set_context):
+        set_context(mode=mode, artifacts_dir=artifacts_dir)
     if mode != "stub":
         return
     try:
@@ -449,6 +459,8 @@ def _score_dataset(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name
         try:
             score, feedback = guide(task_input, response, task_info)
         except Exception as exc:
+            if bundle.get("strict_evaluation"):
+                raise
             return {"score": None, "feedback": f"{dataset_name}: eval_error[{i}]: {exc}"}
         try:
             scores.append(float(score))
@@ -964,7 +976,7 @@ def _subprocess_job_target(
                 eval_kwargs = dict(eval_kwargs)
                 eval_kwargs["framework"] = trainer_framework
             bundle = load_task_bundle(task_id, tasks_root, eval_kwargs=eval_kwargs)
-            _stub_bundle(bundle, mode)
+            _stub_bundle(bundle, mode, Path(stdout_log).parent / "artifacts")
             runtime = _resolve_runtime_from_bundle(bundle, trainer_spec, params)
             payload.update(
                 {
@@ -1012,6 +1024,8 @@ def _subprocess_job_target(
                     suffix = f"\n{trace}" if trace else ""
                     payload["feedback"] = f"training_error: {train_result.get('error', 'unknown')}{suffix}"
 
+                if train_result.get("status") == "failed" and bundle.get("strict_evaluation"):
+                    raise RuntimeError(f"training_error: {train_result.get('error')}")
                 final = _evaluate_bundle(bundle)
                 payload["score_val_final"] = final.get("score")
                 if payload["status"] != "failed":
@@ -1133,7 +1147,9 @@ class BenchRunner:
             entry = {"status": "skipped", "bundle": None, "error": str(exc)}
         except Exception as exc:
             entry = {"status": "failed", "bundle": None, "error": f"task_load_error: {exc}"}
-        self._bundle_cache[key] = entry
+        # Some tasks carry job-local state (parameters, mode and output paths).
+        if entry["bundle"] is None or entry["bundle"].get("cache_bundle", True):
+            self._bundle_cache[key] = entry
         return entry["status"], entry.get("bundle"), entry.get("error")
 
     # ------------------------------------------------------------------
@@ -1233,6 +1249,14 @@ class BenchRunner:
     # ------------------------------------------------------------------
 
     def run(self, force: bool = False) -> RunSummary:
+        if self.config.mode not in {"stub", "real"}:
+            raise ValueError("Run mode must be stub or real")
+        llm = self.config.llm or {}
+        if (self.config.mode == "real" and any(t.id.startswith("dea:") for t in self.config.tasks)
+                and str(llm.get("provider", "")).lower() == "openrouter"
+                and os.getenv("OPENAI_API_KEY")
+                and os.getenv("OPENAI_API_KEY") != os.getenv(llm.get("api_key_env") or "OPENROUTER_API_KEY")):
+            raise ValueError("Unset OPENAI_API_KEY in the OpenRouter process to avoid mixing credentials.")
         snapshot = self.config.snapshot()
         run_id = self.config.run_id or compute_run_id({k: v for k, v in snapshot.items() if k != "run_id"})
         self.config.run_id = run_id
@@ -1452,7 +1476,15 @@ class BenchRunner:
         else:
             # ---- In-process path: no timeout overhead ----
             with job_artifacts.stdout_log.open("a", encoding="utf-8", errors="ignore") as _logf, redirect_stdout(_logf), redirect_stderr(_logf):
-                payload = self._run_job_inprocess(job)
+                started = time.monotonic()
+                try:
+                    payload = self._run_job_inprocess(job)
+                except Exception as exc:
+                    if job.suite != "dea":
+                        raise
+                    traceback.print_exc()
+                    payload = {**_resolve_runtime_without_bundle(job), "status": "failed",
+                               "feedback": str(exc), "elapsed": time.monotonic() - started}
 
         status = payload.get("status", "failed")
         feedback = payload.get("feedback")
@@ -1635,7 +1667,8 @@ class BenchRunner:
                 status = "failed"
                 feedback = "no_trainable_parameters"
             else:
-                _stub_bundle(bundle, self.config.mode)
+                assert self.artifacts is not None
+                _stub_bundle(bundle, self.config.mode, self.artifacts.jobs_dir / job.job_id / "artifacts")
                 initial_state = _snapshot_model_state(bundle["param"])
                 initial = _evaluate_bundle(bundle)
                 score_val_initial = initial.get("score")
@@ -1662,6 +1695,8 @@ class BenchRunner:
                     trace = train_result.get("traceback")
                     suffix = f"\n{trace}" if trace else ""
                     feedback = f"training_error: {train_result.get('error', 'unknown')}{suffix}"
+                if train_result.get("status") == "failed" and bundle.get("strict_evaluation"):
+                    raise RuntimeError(f"training_error: {train_result.get('error')}")
                 final = _evaluate_bundle(bundle)
                 score_val_final = final.get("score")
                 if status != "failed":

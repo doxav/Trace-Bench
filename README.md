@@ -6,6 +6,13 @@ Trace-Bench provides a **CLI**, **Gradio UI**, and **notebook workflows** to run
 
 **Full documentation:** [docs/](docs/README.md)
 
+## Document Embedding Analysis
+
+See the [DEA setup and testing guide](docs/dea.md) and the [Colab notebook](notebooks/10_dea_openrouter.ipynb).
+Use `trace-bench list-tasks --bench dea` to discover the optional suite.
+`configs/dea_smoke.yaml` runs offline. The OpenRouter and MultiLexSum examples make billable calls.
+Both compare NoOpTrainer with PrioritySearch and OptoPrime on separate train, validation and test examples.
+
 ## Install
 
 ```bash

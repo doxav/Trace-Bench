@@ -1,0 +1,31 @@
+# Real provider calls. Read docs/dea.md before launching.
+mode: real
+job_timeout: 1200
+llm:
+  provider: openrouter
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY
+  model: openrouter/openai/gpt-4o-mini
+seeds: [123]
+max_workers: 1
+tasks:
+  - id: dea:demo
+    eval_kwargs:
+      generation_backend: openrouter
+      optimization_method: direct_dea
+      optimize_target: model
+      initial_system_prompt: "Summarize the source in English."
+      initial_model_params: {generation_temperature: 0, generation_max_tokens: 384}
+      max_generation_tokens: 384
+      num_train: 1
+      num_validate: 1
+      num_test: 1
+trainers:
+  - id: NoOpTrainer
+    logger: "none"
+  - id: PrioritySearch
+    logger: "none"
+    optimizer: OptoPrime
+    optimizer_kwargs: {max_tokens: 1024}
+    params_variants:
+      - {ps_steps: 1, ps_batches: 1, ps_candidates: 1, ps_proposals: 1, num_threads: 1}

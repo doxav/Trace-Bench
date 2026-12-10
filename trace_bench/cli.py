@@ -53,6 +53,8 @@ def _task_in_bench(task_key: str, bench: str | None) -> bool:
         return True
     if "hf" in bench and task_key.startswith("hf:"):
         return True
+    if "dea" in bench and task_key.startswith("dea:"):
+        return True
     return False
 
 
@@ -360,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dataset-name",
         dest="bench",
         default=None,
-        help="Bench selection: llm4ad,trace_examples,internal,veribench",
+        help="Bench selection: llm4ad,trace_examples,internal,veribench,hf,dea",
     )
 
     list_t = sub.add_parser("list-trainers", help="List discoverable trainers")
@@ -374,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dataset-name",
         dest="bench",
         default=None,
-        help="Bench selection: llm4ad,trace_examples,internal,veribench",
+        help="Bench selection: llm4ad,trace_examples,internal,veribench,hf,dea",
     )
     val_p.add_argument("--strict", action="store_true")
     val_p.add_argument("--runs-dir", "--output-dir", dest="runs_dir", default=None)
@@ -395,7 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
     ui_p = sub.add_parser("ui", help="Launch Gradio UI")
     ui_p.add_argument("--runs-dir", default="runs")
     ui_p.add_argument("--tasks-root", default=None, help="Root directory for task discovery")
-    ui_p.add_argument("--share", action="store_true", help="Enable Gradio public share link (auto-detected on Colab)")
+    ui_p.add_argument("--share", action="store_true", help="Enable a public Gradio link with access to the runner")
     ui_p.add_argument("--port", type=int, default=None, help="Server port for Gradio UI")
 
     return parser

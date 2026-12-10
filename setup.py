@@ -17,6 +17,14 @@ install_requires = [
 # Install a group with: pip install trace-bench[<key>]
 # Install everything:   pip install trace-bench[all-external]
 extras_require: dict = {
+    # Native document scoring. Model weights and the source checkout are lazy.
+    "dea": [
+        "requests>=2.32,<3", "python-dotenv", "beautifulsoup4", "regex", "tqdm",
+        "rouge-score>=0.1.2", "langchain-community>=0.3.20,<0.4",
+        "langchain-openai>=0.3.10,<0.4", "TexSoup", "bibtexparser<2",
+    ],
+    "hf-embeddings": ["sentence-transformers>=3,<6", "transformers<5", "einops"],
+
     # External trainers (trace_bench/trainers/)
     # "skeleton": ["skeleton-lib>=x.y"],  # template — replace with real packages
 

@@ -370,6 +370,8 @@ def discover_trainers() -> List[TrainerSpec]:
     return sorted(specs.values(), key=lambda spec: spec.id)
 
 
+_DEA_TASKS = ("demo", "arxiv", "bigsurvey", "latex", "multilexsum", "patent", "custom")
+
 def _parse_bench(bench: Optional[str]) -> Set[str]:
     if not bench:
         return {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
@@ -377,7 +379,7 @@ def _parse_bench(bench: Optional[str]) -> Set[str]:
     parts = [p.strip() for p in normalized.split(",") if p.strip()]
     if not parts:
         return {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
-    allowed = {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
+    allowed = {"llm4ad", "trace_examples", "internal", "veribench", "hf", "dea"}
     unknown = [p for p in parts if p not in allowed]
     if unknown:
         raise ValueError(f"Unknown bench selector(s): {unknown}. Allowed: {sorted(allowed)}")
@@ -398,6 +400,8 @@ def discover_tasks(tasks_root: str | Path, bench: Optional[str] = None) -> List[
         specs.extend(discover_veribench())
     if "hf" in selected:
         specs.extend(discover_hf_tasks())
+    if "dea" in selected:
+        specs.extend(TaskSpec(f"dea:{name}", "dea", "trace_bench.dea.task") for name in _DEA_TASKS)
     return specs
 
 
@@ -426,6 +430,10 @@ def load_task_module(task_id: str, tasks_root: str | Path):
         return importlib.import_module(f"trace_bench.examples.{module_name}")
     if task_id.startswith("veribench:"):
         raise NotImplementedError(_VERIBENCH_UNAVAILABLE)
+    if task_id.startswith("dea:"):
+        if task_id.split(":", 1)[1] not in _DEA_TASKS:
+            raise ValueError(f"Unknown DEA task {task_id!r}. Choose from {_DEA_TASKS}")
+        return importlib.import_module("trace_bench.dea.task")
     if task_id.startswith("hf:"):
         ensure_hf_qa_importable()
         return importlib.import_module("hf_qa_loader")
@@ -492,6 +500,10 @@ def load_task_bundle(task_id: str, tasks_root: str | Path, eval_kwargs: Optional
     if not hasattr(mod, "build_trace_problem"):
         raise AttributeError(f"Task module {task_id} missing build_trace_problem")
     merged_kwargs = dict(eval_kwargs or {})
+    if task_id.startswith("dea:"):
+        if "task_id" in merged_kwargs:
+            raise ValueError("eval_kwargs.task_id is reserved for the DEA dataset selected by the task ID")
+        merged_kwargs["task_id"] = task_id.split(":", 1)[1]
     # For hf: tasks, inject task_id and (if present) subtask from the task id.
     # hf:hotpot_qa              → task_id="hotpot_qa"
     # hf:bbeh/boolean_expressions → task_id="bbeh", subtask="boolean_expressions"

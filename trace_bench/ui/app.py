@@ -76,6 +76,8 @@ def _default_tasks_root() -> str:
 
 
 def _colab_secret(name: str) -> str:
+    if "google.colab" not in sys.modules:
+        return ""
     try:
         from google.colab import userdata  # type: ignore
         value = userdata.get(name)
@@ -93,12 +95,7 @@ def _provider_defaults(provider: str, current_base: str = "", current_model: str
         return base, key, model
     if provider == "openrouter":
         base = "https://openrouter.ai/api/v1"
-        key = (
-            os.environ.get("OPENROUTER_API_KEY", "")
-            or _colab_secret("OPENROUTER_API_KEY")
-            or os.environ.get("OPENAI_API_KEY", "")
-            or _colab_secret("OPENAI_API_KEY")
-        )
+        key = os.environ.get("OPENROUTER_API_KEY", "") or _colab_secret("OPENROUTER_API_KEY")
         model = os.environ.get("TRACE_LITELLM_MODEL", "") or "openrouter/openai/gpt-4o-mini"
         return base, key, model
     return (
@@ -119,13 +116,15 @@ def _provider_model_hint(provider: str) -> Tuple[str, str]:
 
 def _provider_ui_state(provider: str, current_base: str, current_model: str):
     gr = _import_gradio()
-    base, key, model = _provider_defaults(provider, current_base, current_model)
+    # Password textboxes still send their values to the browser. Only accept
+    # explicit overrides here and resolve environment/Colab keys server-side.
+    base, _, model = _provider_defaults(provider, current_base, current_model)
     placeholder, hint = _provider_model_hint(provider)
     if gr is None:
-        return base, key, model, hint
+        return base, "", model, hint
     return (
         base,
-        key,
+        "",
         gr.Textbox(value=model, placeholder=placeholder),
         hint,
     )
@@ -379,6 +378,10 @@ def _compose_editor_config(mode: str, selected_tasks: List[str], selected_traine
 def _apply_llm_env(provider: str, api_base: str, api_key: str, model_name: str) -> None:
     """Apply optional runtime LLM settings from UI controls."""
     provider = (provider or "custom").lower()
+    if not (api_key or "").strip() and provider in {"openai", "openrouter"}:
+        base, key, _ = _provider_defaults(provider, api_base, model_name)
+        if api_base == base:
+            api_key = key
     if api_key and api_key.strip():
         if provider == "openrouter":
             os.environ["OPENROUTER_API_KEY"] = api_key.strip()
@@ -553,7 +556,7 @@ def _resume_run(
 def launch_ui(
     runs_dir: str,
     tasks_root: Optional[str] = None,
-    share: bool = False,
+    share: Optional[bool] = None,
     port: Optional[int] = None,
 ) -> int:
     gr = _import_gradio()
@@ -566,9 +569,9 @@ def launch_ui(
     initial_configs_dir = _default_configs_dir()
     initial_configs = _list_configs(initial_configs_dir)
 
-    # Auto-detect Colab for share
-    if not share and "google.colab" in sys.modules:
-        share = True
+    # Preserve notebook defaults, but respect an explicit private launch.
+    if share is None:
+        share = "google.colab" in sys.modules
 
     # --- Internal callbacks ---
 
@@ -713,9 +716,7 @@ def launch_ui(
         configs = _list_configs(configs_dir)
         first = configs[0] if configs else None
         editor_text = _load_config_to_editor(first) if first else ""
-        base, key, model = _provider_defaults(provider, current_base, current_model)
-        placeholder, hint = _provider_model_hint(provider)
-        model_update = gr.Textbox(value=model, placeholder=placeholder) if gr is not None else model
+        base, key, model_update, hint = _provider_ui_state(provider, current_base, current_model)
         combined = "\n".join([x for x in [tasks_text, "", trainers_text] if x])
         return (
             combined,
@@ -804,7 +805,7 @@ def launch_ui(
                                 value=initial_tasks_root, label="tasks_root",
                             )
                         bench_selector = gr.Dropdown(
-                            choices=["", "llm4ad", "trace_examples", "internal", "veribench"],
+                            choices=["", "llm4ad", "trace_examples", "internal", "veribench", "dea"],
                             value="", label="bench filter",
                         )
 
