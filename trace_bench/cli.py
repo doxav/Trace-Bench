@@ -345,6 +345,62 @@ def cmd_run(
     return 0
 
 
+def cmd_check(
+    task_ids: list,
+    root: str,
+    eval_kwargs_json: str | None = None,
+    checks: str = "split,metric",
+    n: int = 5,
+    json_out: str | None = None,
+    strict: bool = False,
+) -> int:
+    """Run data/metric sanity checks on tasks without training anything."""
+    from trace_bench.checks import check_split_overlap, metric_sanity_check
+    from trace_bench.registry import load_task_bundle
+    from trace_bench.runner import _stub_bundle
+
+    wanted = {c.strip() for c in (checks or "").split(",") if c.strip()}
+    unknown = wanted - {"split", "metric"}
+    if unknown:
+        print(f"Unknown checks: {sorted(unknown)} (use split,metric)")
+        return 2
+    eval_kwargs = json.loads(eval_kwargs_json) if eval_kwargs_json else {}
+    report: dict = {}
+    problems = 0
+    for task_id in task_ids:
+        entry: dict = {}
+        try:
+            bundle = load_task_bundle(task_id, root, eval_kwargs=eval_kwargs)
+            _stub_bundle(bundle, "stub")
+        except Exception as exc:
+            entry["load_error"] = f"{type(exc).__name__}: {exc}"
+            report[task_id] = entry
+            print(f"[load-error] {task_id}: {entry['load_error']}")
+            problems += 1
+            continue
+        if "split" in wanted:
+            entry["split_overlap"] = check_split_overlap(bundle)
+            ov = entry["split_overlap"]
+            tag = "ok" if ov["ok"] else "OVERLAP"
+            print(f"[{tag}] {task_id} split sizes={ov['sizes']} overlaps={ {k: v['count'] for k, v in ov['overlaps'].items()} } duplicates={ov['duplicates']}")
+            problems += 0 if ov["ok"] else 1
+        if "metric" in wanted:
+            ms = metric_sanity_check(bundle, n=n)
+            entry["metric_sanity"] = ms
+            tag = "ok" if ms["ok"] else "LENIENT"
+            if ms["ok"] and ms["inconclusive"]:
+                tag = "inconclusive"
+            probes = {k: v["mean"] for k, v in ms["probes"].items()}
+            print(f"[{tag}] {task_id} metric reference={ms['reference_mean']} probes={probes} flagged={ms['flagged']}")
+            problems += 0 if ms["ok"] else 1
+        report[task_id] = entry
+    if json_out:
+        from trace_bench.artifacts import sanitize_for_json
+
+        Path(json_out).write_text(json.dumps(sanitize_for_json(report), indent=2), encoding="utf-8")
+    return 1 if (strict and problems) else 0
+
+
 def cmd_ui(runs_dir: str, tasks_root: str | None = None, share: bool = False, port: int | None = None) -> int:
     return launch_ui(runs_dir, tasks_root=tasks_root, share=share, port=port)
 
@@ -392,6 +448,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Override logger for all trainers (e.g., ConsoleLogger, TensorboardLogger, WandbLogger, none).")
 
 
+    chk_p = sub.add_parser("check", help="Sanity-check tasks: split overlap and metric leniency")
+    chk_p.add_argument("--task", dest="tasks", action="append", required=True, help="Task id (repeatable)")
+    chk_p.add_argument("--root", default="benchmarks/LLM4AD/benchmark_tasks")
+    chk_p.add_argument("--eval-kwargs", dest="eval_kwargs", default=None, help="JSON dict passed to the task")
+    chk_p.add_argument("--checks", default="split,metric", help="Comma list: split,metric")
+    chk_p.add_argument("-n", type=int, default=5, help="Examples used by the metric check")
+    chk_p.add_argument("--json", dest="json_out", default=None, help="Write the full report to this file")
+    chk_p.add_argument("--strict", action="store_true", help="Exit 1 when a check fails")
+
     ui_p = sub.add_parser("ui", help="Launch Gradio UI")
     ui_p.add_argument("--runs-dir", default="runs")
     ui_p.add_argument("--tasks-root", default=None, help="Root directory for task discovery")
@@ -421,6 +486,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_validate(args.config, args.root, args.bench, args.strict, args.runs_dir)
     if args.cmd == "run":
         return cmd_run(args.config, args.root, args.runs_dir, args.max_workers, args.force, args.job_timeout, args.resume, args.logger_override)
+    if args.cmd == "check":
+        return cmd_check(args.tasks, args.root, args.eval_kwargs, args.checks, args.n, args.json_out, args.strict)
     if args.cmd == "ui":
         return cmd_ui(args.runs_dir, tasks_root=args.tasks_root, share=args.share, port=args.port)
     return 1

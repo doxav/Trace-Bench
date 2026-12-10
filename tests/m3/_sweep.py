@@ -48,7 +48,7 @@ def _synthetic_hf_tasks(cfg: Dict[str, Any], split: str, n: int):
             ans = "A"
         if ttype == "code_exec":
             meta.update(entry_point=f"f{i}", setup="", test=f"assert f{i}() == {i}")
-            q = f"Write a function f{i}() returning {i}."
+            q = f"[{split}] Write a function f{i}() returning {i}."
             ans, ctx = f"f{i}", ""
         if ttype == "gsm8k":
             q, ans = f"[{split}] What is {i} + {i + 1}?", str(2 * i + 1)

@@ -450,6 +450,20 @@ def _evaluation_record(
     return rec
 
 
+def _job_checks(bundle: Dict[str, Any], initial_state: Dict[str, Any], best_state: Dict[str, Any]) -> Dict[str, Any]:
+    """Cheap, read-only checks stored with each job (see trace_bench.checks)."""
+    out: Dict[str, Any] = {}
+    try:
+        from trace_bench.checks import check_split_overlap, validate_candidate
+
+        ov = check_split_overlap(bundle)
+        out["split_overlap"] = ov
+        out["candidate_warnings"] = validate_candidate(bundle, initial_state or {}, best_state or {})
+    except Exception as exc:  # checks must never fail a job
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
 def _token_scope_note() -> str:
     return "trace_optimization_only"
 
@@ -1212,6 +1226,7 @@ def _subprocess_job_target(
                     test_eval = _score_dataset(bundle, test_ds, "test_dataset")
                     payload["score_test"] = test_eval.get("score")
                 payload["evaluation"] = _evaluation_record(initial, final, test_eval, selection)
+                payload["evaluation"]["checks"] = _job_checks(bundle, payload["initial_state"], payload["best_state"])
 
                 payload.update(_extract_token_usage(payload["resolved_optimizer_kwargs"]))
 
@@ -1759,6 +1774,11 @@ class BenchRunner:
             job_meta["metrics_val_initial"] = (evaluation.get("val_initial") or {}).get("metrics")
             job_meta["metrics_val_final"] = (evaluation.get("val_final") or {}).get("metrics")
             job_meta["metrics_test"] = (evaluation.get("test") or {}).get("metrics")
+            checks = evaluation.get("checks") or {}
+            job_meta["warnings"] = (
+                [{"check": "split_overlap", **(checks.get("split_overlap") or {})}]
+                if (checks.get("split_overlap") or {}).get("ok") is False else []
+            ) + list(checks.get("candidate_warnings") or [])
         write_job_meta(job_artifacts.job_meta, job_meta)
         initial_state = payload.get("initial_state") or {}
         final_state = payload.get("final_state") or {}
@@ -1919,6 +1939,7 @@ class BenchRunner:
                     test_eval = _score_dataset(bundle, test_ds, "test_dataset")
                     score_test = test_eval.get("score")
                 evaluation = _evaluation_record(initial, final, test_eval, selection)
+                evaluation["checks"] = _job_checks(bundle, initial_state, best_state)
 
                 usage = _extract_token_usage(resolved_optimizer_kwargs)
                 prompt_tokens = usage["prompt_tokens"]
