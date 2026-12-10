@@ -36,6 +36,7 @@ _INTERNAL_TASKS = {
     "internal:multiobjective_convex": "multiobjective_convex",
     "internal:multiobjective_bbeh": "multiobjective_bbeh",
     "internal:multiobjective_gsm8k": "multiobjective_gsm8k",
+    "internal:rag_research_team": "rag_research_team",
 }
 
 _TRAINER_ALIASES = {
@@ -103,7 +104,10 @@ def ensure_llm4ad_importable(tasks_root: Path) -> None:
 
 
 def ensure_hf_qa_importable() -> None:
-    _ensure_sys_path(_repo_root() / "benchmarks" / "hf_qa")
+    """Expose the legacy loader alias without shadowing DEA's common package."""
+    _ensure_sys_path(_repo_root())
+    module = importlib.import_module("benchmarks.hf_qa.hf_qa_loader")
+    sys.modules.setdefault("hf_qa_loader", module)
 
 
 def _load_index(tasks_root: Path) -> List[Dict[str, Any]]:
@@ -153,6 +157,21 @@ def discover_hf_tasks() -> List[TaskSpec]:
         else:
             specs.append(TaskSpec(id=f"hf:{entry['id']}", suite="hf", module="hf_qa_loader"))
     return specs
+
+
+def discover_terminal_bench() -> List[TaskSpec]:
+    """Curated subset of Terminal-Bench tasks.
+
+    Terminal-Bench task inventory is maintained externally and may evolve.
+    Trace-Bench intentionally ships a small, stable subset for demos/smoke.
+
+    Users can still run any task by specifying `terminal_bench:<task_slug>`
+    directly in configs.
+    """
+
+    from trace_bench.terminal_bench import sample_task_ids
+
+    return [TaskSpec(id=tid, suite="terminal_bench", module="terminal_bench") for tid in sample_task_ids()]
 
 
 def discover_trace_examples() -> List[TaskSpec]:
@@ -371,18 +390,25 @@ def discover_trainers() -> List[TrainerSpec]:
 
 
 _DEA_TASKS = ("demo", "arxiv", "bigsurvey", "latex", "multilexsum", "patent", "custom")
+_DEFAULT_BENCHES: Set[str] = {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
+_ALLOWED_BENCHES: Set[str] = _DEFAULT_BENCHES | {"terminal_bench", "dea"}
+
 
 def _parse_bench(bench: Optional[str]) -> Set[str]:
     if not bench:
-        return {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
+        # Keep external Harbor-backed benchmarks opt-in. This avoids changing
+        # default task discovery behavior for users who did not request it.
+        return set(_DEFAULT_BENCHES)
     normalized = bench.replace("+", ",")
     parts = [p.strip() for p in normalized.split(",") if p.strip()]
     if not parts:
-        return {"llm4ad", "trace_examples", "internal", "veribench", "hf"}
-    allowed = {"llm4ad", "trace_examples", "internal", "veribench", "hf", "dea"}
-    unknown = [p for p in parts if p not in allowed]
+        return set(_DEFAULT_BENCHES)
+    unknown = [p for p in parts if p not in _ALLOWED_BENCHES]
     if unknown:
-        raise ValueError(f"Unknown bench selector(s): {unknown}. Allowed: {sorted(allowed)}")
+        raise ValueError(
+            f"Unknown bench selector(s): {unknown}. "
+            f"Allowed: {sorted(_ALLOWED_BENCHES)}"
+        )
     return set(parts)
 
 
@@ -402,6 +428,8 @@ def discover_tasks(tasks_root: str | Path, bench: Optional[str] = None) -> List[
         specs.extend(discover_hf_tasks())
     if "dea" in selected:
         specs.extend(TaskSpec(f"dea:{name}", "dea", "trace_bench.dea.task") for name in _DEA_TASKS)
+    if "terminal_bench" in selected:
+        specs.extend(discover_terminal_bench())
     return specs
 
 
@@ -480,6 +508,10 @@ def load_task_module(task_id: str, tasks_root: str | Path):
 
 def load_task_bundle(task_id: str, tasks_root: str | Path, eval_kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     task_id = _normalize_task_id(task_id)
+    if task_id.startswith("terminal_bench:"):
+        from trace_bench.terminal_bench.task import build_terminal_bench_bundle
+
+        return build_terminal_bench_bundle(task_id, eval_kwargs=eval_kwargs)
     if task_id.startswith("veribench:"):
         if task_id in {"veribench:all", _VERIBENCH_PLACEHOLDER}:
             raise NotImplementedError(_VERIBENCH_UNAVAILABLE)

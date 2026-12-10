@@ -17,13 +17,14 @@ def test_provider_defaults_openai_uses_env(monkeypatch):
 
 
 def test_provider_defaults_openrouter_prefers_openrouter_key(monkeypatch):
+    monkeypatch.delenv("TRACE_LITELLM_MODEL", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-openrouter")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
 
     base, key, model = _provider_defaults("openrouter", "", "")
     assert base == "https://openrouter.ai/api/v1"
     assert key == "sk-openrouter"
-    assert model
+    assert model == "openrouter/qwen/qwen4-35b-a3b"
 
 
 def test_provider_defaults_custom_keeps_manual_values(monkeypatch):

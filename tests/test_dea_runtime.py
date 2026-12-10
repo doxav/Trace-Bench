@@ -152,6 +152,10 @@ def isolated_imports(monkeypatch):
 
 
 def test_skeleton_lazy_imports_and_single_root(tmp_path, isolated_imports):
+    from trace_bench.registry import load_task_module
+
+    # Loading HF-QA first must leave DEA's top-level common namespace available.
+    assert load_task_module("hf:gsm8k", ".").__name__ == "benchmarks.hf_qa.hf_qa_loader"
     root = _checkout(tmp_path / "checkout")
     module = runtime.load_skeleton(root)
     assert module.evaluate() == 42

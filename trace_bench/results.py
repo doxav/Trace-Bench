@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import json
 
 from trace_bench.artifacts import sanitize_for_json
@@ -200,13 +200,152 @@ def summarize_results(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
                 token_totals[k] += int(row.get(k) or 0)
             except Exception:
                 pass
-    return {"counts": counts, "total_jobs": len(rows), "token_totals": token_totals}
+    ok_vals = [_num(r.get("score_val")) for r in rows if (r.get("status") or "ok") == "ok"]
+    ok_vals = [v for v in ok_vals if v is not None]
+    quality = {
+        "scope": "status == ok only; other statuses are counted in 'counts' and excluded here",
+        "n": len(ok_vals),
+        "score_val_mean": (sum(ok_vals) / len(ok_vals)) if ok_vals else None,
+    }
+    return {"counts": counts, "total_jobs": len(rows), "token_totals": token_totals, "quality": quality}
+
+
+def _num(v: Any) -> Any:
+    """Finite float from a number or a CSV string, else None."""
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+AGGREGATE_COLUMNS = [
+    "task_id", "trainer_id", "resolved_optimizer", "variant", "n_jobs", "n_ok", "n_not_ok", "statuses",
+    "score_val_mean", "score_val_sd", "score_val_ci_low", "score_val_ci_high", "score_val_min", "score_val_max",
+    "score_test_mean", "score_test_sd", "score_test_ci_low", "score_test_ci_high", "n_test",
+    "gain_mean", "gain_sd", "time_seconds_mean", "total_tokens_sum",
+]
+
+
+def variant_label(params: Optional[Dict[str, Any]]) -> str:
+    """Short, stable label of a job's params: what tells variants of one trainer apart.
+
+    ``{"ps_steps": 2, "human_feedback": {...}}`` -> ``"human_feedback=1f3a9c2e;ps_steps=2"``
+    (long values are replaced by a short hash).
+    """
+    import hashlib
+
+    parts = []
+    for key in sorted(params or {}):
+        value = params[key]
+        text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+        if len(text) > 32:
+            text = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        parts.append(f"{key}={text}")
+    return ";".join(parts)
+
+
+def aggregate_results(
+    rows: List[Dict[str, Any]],
+    group_by: tuple = ("task_id", "trainer_id", "resolved_optimizer", "variant"),
+) -> List[Dict[str, Any]]:
+    """Mean / SD / 95% CI over seeds, per group, from ``ok`` jobs only.
+
+    The leaderboard keeps the *best* seed of each configuration, which is an
+    optimistic summary when seeds differ. This table reports the spread across
+    seeds instead. Jobs that did not finish (``failed``, ``skipped``,
+    ``budget_exceeded``, ``timeout``, ...) are counted per status but never
+    enter the quality means; their tokens still count in ``total_tokens_sum``.
+    ``gain`` is ``score_val_final - score_val_initial`` per job. Accepts rows
+    read back from ``results.csv`` (numbers as strings). ``variant`` (see
+    :func:`variant_label`) keeps params variants of one trainer apart; rows
+    without it form one group per trainer, as before.
+    """
+    from trace_bench.stats import describe
+
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    for row in rows or []:
+        key = tuple(str(row.get(k) or "") for k in group_by)
+        groups.setdefault(key, []).append(row)
+    out: List[Dict[str, Any]] = []
+    for key in sorted(groups):
+        rs = groups[key]
+        ok = [r for r in rs if str(r.get("status") or "") == "ok"]
+        statuses: Dict[str, int] = {}
+        for r in rs:
+            st = str(r.get("status") or "unknown")
+            statuses[st] = statuses.get(st, 0) + 1
+        val = describe([_num(r.get("score_val")) for r in ok if _num(r.get("score_val")) is not None])
+        test = describe([_num(r.get("score_test")) for r in ok if _num(r.get("score_test")) is not None])
+        gains = []
+        for r in ok:
+            a, b = _num(r.get("score_val_initial")), _num(r.get("score_val_final"))
+            if a is not None and b is not None:
+                gains.append(b - a)
+        gain = describe(gains)
+        times = [_num(r.get("time_seconds")) for r in ok if _num(r.get("time_seconds")) is not None]
+        tokens = sum(int(_num(r.get("total_tokens")) or 0) for r in rs)
+        rec: Dict[str, Any] = dict(zip(group_by, key))
+        rec.update({
+            "n_jobs": len(rs), "n_ok": len(ok), "n_not_ok": len(rs) - len(ok),
+            "statuses": json.dumps(statuses, sort_keys=True),
+            "score_val_mean": val["mean"], "score_val_sd": val["sd"], "score_val_ci_low": val["ci_low"],
+            "score_val_ci_high": val["ci_high"], "score_val_min": val["min"], "score_val_max": val["max"],
+            "score_test_mean": test["mean"], "score_test_sd": test["sd"], "score_test_ci_low": test["ci_low"],
+            "score_test_ci_high": test["ci_high"], "n_test": test["n"],
+            "gain_mean": gain["mean"], "gain_sd": gain["sd"],
+            "time_seconds_mean": (sum(times) / len(times)) if times else None,
+            "total_tokens_sum": tokens,
+        })
+        out.append(rec)
+    return out
+
+
+def pareto_front(
+    points: List[Dict[str, Any]],
+    metrics: List[str],
+    minimize: Any = (),
+) -> List[int]:
+    """Indices of the non-dominated points over ``metrics``.
+
+    A point dominates another if it is at least as good on every metric and
+    strictly better on one (``minimize`` lists lower-is-better metrics).
+    Points missing a metric (or with a non-finite value) are excluded.
+    Duplicates are all kept. Order of the input is preserved.
+    """
+    if not metrics:
+        raise ValueError("pareto_front needs at least one metric")
+    minimize = set(minimize or ())
+    vecs: List[tuple] = []
+    idx: List[int] = []
+    for i, p in enumerate(points or []):
+        vals = [_num((p or {}).get(m)) for m in metrics]
+        if any(v is None for v in vals):
+            continue
+        vecs.append(tuple(-v if m in minimize else v for v, m in zip(vals, metrics)))
+        idx.append(i)
+    front: List[int] = []
+    for a, va in zip(idx, vecs):
+        dominated = False
+        for vb in vecs:
+            if all(x >= y for x, y in zip(vb, va)) and any(x > y for x, y in zip(vb, va)):
+                dominated = True
+                break
+        if not dominated:
+            front.append(a)
+    return front
 
 
 __all__ = [
+    "AGGREGATE_COLUMNS",
+    "variant_label",
     "RESULT_COLUMNS",
+    "aggregate_results",
     "build_results_row",
     "build_results_csv_row",
     "build_leaderboard_rows",
+    "pareto_front",
     "summarize_results",
 ]

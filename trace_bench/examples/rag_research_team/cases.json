@@ -1,0 +1,156 @@
+{
+  "about": "18 research questions over the RAG mini-project corpora (6 train / 6 validate / 6 test). The first three train cases are the kit's examples, translated. Each fact lists alternative phrasings; a fact is present when one of them appears in the note (case-insensitive, word boundaries). Every alias is checked against the cited source documents by tests/m3/test_rag_research_team.py.",
+  "kit_commit": "ecdac90d318e62cb0356ac89b84f3840ffafb794",
+  "cases": [
+    {"id": "train-1", "split": "train",
+     "question": "Does the corpus contain both an article and a patent about measuring pressure in the human body? Compare what they measure and how.",
+     "sources": ["article:blood_pressure", "patent:EP0615422"],
+     "facts": [
+       {"text": "The survey reviews blood pressure measurement technologies and their sources of bias", "any": ["bias"]},
+       {"text": "Most commercial blood pressure devices use cuffs", "any": ["cuff", "cuffs"]},
+       {"text": "Patent EP0615422 determines mean left atrial pressure", "any": ["atrial pressure"]},
+       {"text": "It inserts a balloon probe into the esophagus", "any": ["esophagus", "balloon"]}
+     ]},
+    {"id": "train-2", "split": "train",
+     "question": "Which reference is cited most often by the survey on multi-agent reinforcement learning, and how many times?",
+     "sources": ["ref:marl/dqn", "article:marl"],
+     "facts": [
+       {"text": "Human-level control through deep reinforcement learning (Mnih et al., 2015)", "any": ["human-level control", "mnih"]},
+       {"text": "It is cited 26 times", "any": ["cited 26 times", "26 times"]}
+     ]},
+    {"id": "train-3", "split": "train",
+     "question": "Which patents in the corpus relate to molecular biology or genetic engineering?",
+     "sources": ["patent:EP0600893", "patent:EP0600877", "patent:EP0668908", "patent:EP0636181", "patent:EP0600865"],
+     "facts": [
+       {"text": "Gene expression in bacilli (EP0600893)", "any": ["EP0600893", "gene expression in bacilli"]},
+       {"text": "Selection of ribozymes (EP0600877)", "any": ["EP0600877", "ribozymes"]},
+       {"text": "Nematode DNA sequences for diagnosis (EP0668908)", "any": ["EP0668908", "nematode"]},
+       {"text": "Oxalate oxidase gene for plant transformation (EP0636181)", "any": ["EP0636181", "oxalate oxidase"]},
+       {"text": "Xylanase production (EP0600865)", "any": ["EP0600865", "xylanase"]}
+     ]},
+    {"id": "train-4", "split": "train",
+     "question": "Which reference does the survey on container stowage planning cite most often, and who wrote it?",
+     "sources": ["ref:container_stowage/Pacino2011FastVessels", "article:container_stowage"],
+     "facts": [
+       {"text": "Fast generation of near-optimal plans for eco-efficient stowage of large container vessels", "any": ["fast generation of near-optimal plans", "eco-efficient stowage"]},
+       {"text": "First author Dario Pacino", "any": ["pacino"]},
+       {"text": "It is cited 27 times", "any": ["cited 27 times", "27 times"]}
+     ]},
+    {"id": "train-5", "split": "train",
+     "question": "Which patents protect construction or paving blocks, and what are the blocks made of?",
+     "sources": ["patent:EP0674732", "patent:EP0619773"],
+     "facts": [
+       {"text": "Composite paving blocks (EP0674732)", "any": ["EP0674732", "composite block", "composite blocks"]},
+       {"text": "They contain asphalt and polyethylene", "any": ["asphalt", "polyethylene"]},
+       {"text": "Blocks moulded from a hydraulic binder (EP0619773)", "any": ["EP0619773"]},
+       {"text": "The binder is plaster mixed with sand and water", "any": ["plaster"]}
+     ]},
+    {"id": "train-6", "split": "train",
+     "question": "Which survey studies the security of software-defined smart grid networks, and which reference does it cite most often?",
+     "sources": ["article:smart_grid", "ref:smart_grid/rehmani2019software"],
+     "facts": [
+       {"text": "Software-defined smart grids use software-defined networking (SDN)", "any": ["software-defined networking", "sdn"]},
+       {"text": "Most cited: Rehmani et al., software defined networks-based smart grid communication", "any": ["rehmani", "smart grid communication"]},
+       {"text": "It is cited 9 times", "any": ["cited 9 times", "9 times"]}
+     ]},
+    {"id": "val-1", "split": "validate",
+     "question": "Which survey studies the complexity of learning quantum states, how many open questions does it distill, and which reference does it cite most often?",
+     "sources": ["article:quantum_states", "ref:quantum_states/DBLP:journals/corr/abs-2208-07851"],
+     "facts": [
+       {"text": "The survey distills 25 open questions", "any": ["25 open questions"]},
+       {"text": "Most cited: Optimal algorithms for learning quantum phase states", "any": ["quantum phase states"]},
+       {"text": "It is cited 8 times", "any": ["cited 8 times", "8 times"]}
+     ]},
+    {"id": "val-2", "split": "validate",
+     "question": "Which patents describe medical devices applied to the human body, and what does each one protect?",
+     "sources": ["patent:EP0605422", "patent:EP0608223", "patent:EP0615422"],
+     "facts": [
+       {"text": "A safety syringe assembly (EP0605422)", "any": ["EP0605422", "safety syringe"]},
+       {"text": "It aims to prevent needle sticks", "any": ["needle"]},
+       {"text": "A flexible bandage (EP0608223)", "any": ["EP0608223", "bandage"]},
+       {"text": "An apparatus measuring left atrial pressure (EP0615422)", "any": ["EP0615422", "atrial pressure"]}
+     ]},
+    {"id": "val-3", "split": "validate",
+     "question": "Which reference does the blood pressure survey cite most often, and is there a patent about blood pressure measurement?",
+     "sources": ["ref:blood_pressure/Kumar2021-em", "patent:EP0615422"],
+     "facts": [
+       {"text": "Most cited: Past, present and future of blood pressure measuring instruments (Kumar et al.)", "any": ["past, present and future of blood pressure", "kumar"]},
+       {"text": "It is cited 21 times", "any": ["cited 21 times", "21 times"]},
+       {"text": "Patent EP0615422 measures mean left atrial pressure", "any": ["EP0615422", "atrial pressure"]}
+     ]},
+    {"id": "val-4", "split": "validate",
+     "question": "Which patents concern drugs or pharmaceutical compositions, and what is each one for?",
+     "sources": ["patent:EP0612246", "patent:EP0619020", "patent:EP0632031"],
+     "facts": [
+       {"text": "Gallium complexes of 3-hydroxy-4-pyrones (EP0612246)", "any": ["EP0612246", "gallium"]},
+       {"text": "Used to treat excessive resorption of calcium from bone", "any": ["resorption", "bone"]},
+       {"text": "Immunoassay of tricyclic antidepressant drugs (EP0619020)", "any": ["EP0619020", "tricyclic antidepressant"]},
+       {"text": "A condensed benzoxa ring compound (EP0632031)", "any": ["EP0632031", "benzoxa"]}
+     ]},
+    {"id": "val-5", "split": "validate",
+     "question": "What railway communication problem does the survey on reconfigurable intelligent surfaces address, and which reference does it cite most often?",
+     "sources": ["article:ris_railway", "ref:ris_railway/alfattani2021link"],
+     "facts": [
+       {"text": "Train passengers need high data rates: millimeter wave (mmWave) bands", "any": ["millimeter wave", "millimeter waves", "mmwave"]},
+       {"text": "mmWave suffers from high penetration loss and blocking", "any": ["penetration loss", "blocking"]},
+       {"text": "Most cited: Link budget analysis for reconfigurable smart surfaces (Alfattani et al.)", "any": ["link budget", "alfattani"]},
+       {"text": "It is cited 5 times", "any": ["cited 5 times", "5 times"]}
+     ]},
+    {"id": "val-6", "split": "validate",
+     "question": "Which survey reviews hybrid language model architectures for complex question answering, and which reference does it cite most often?",
+     "sources": ["article:complex_qa", "ref:complex_qa/liangetal.HolisticEvaluationLanguage2022"],
+     "facts": [
+       {"text": "The survey focuses on hybridization of language model architectures", "any": ["hybridization", "hybrid"]},
+       {"text": "Most cited: Holistic Evaluation of Language Models (Liang et al.)", "any": ["holistic evaluation of language models", "liang"]},
+       {"text": "It is cited 13 times", "any": ["cited 13 times", "13 times"]}
+     ]},
+    {"id": "test-1", "split": "test",
+     "question": "Which survey studies inflation targeting, and which reference does it cite most often?",
+     "sources": ["article:inflation_targeting", "ref:inflation_targeting/mishkin2000"],
+     "facts": [
+       {"text": "The survey covers the empirical literature on inflation targeting", "any": ["inflation targeting"]},
+       {"text": "Most cited: Inflation Targeting in Emerging Market Countries (Mishkin, 2000)", "any": ["emerging market countries", "mishkin"]},
+       {"text": "It is cited 5 times", "any": ["cited 5 times", "5 times"]}
+     ]},
+    {"id": "test-2", "split": "test",
+     "question": "Is there a patent on character recognition, and which survey deals with question answering with language models?",
+     "sources": ["patent:EP0604687", "article:complex_qa"],
+     "facts": [
+       {"text": "Patent EP0604687 derives character features for character recognition", "any": ["EP0604687", "character recognition"]},
+       {"text": "Features encode the distance to the nearest boundary point of the pattern", "any": ["boundary point", "nearest boundary"]},
+       {"text": "The complex QA survey covers question answering with language models", "any": ["question answering", "question-answering", "complex qa"]}
+     ]},
+    {"id": "test-3", "split": "test",
+     "question": "Which patent describes a monitor for electromagnetic radiation, and which survey studies millimeter-wave railway communications?",
+     "sources": ["patent:EP0600143", "article:ris_railway"],
+     "facts": [
+       {"text": "An electromagnetic radiation monitor (EP0600143)", "any": ["EP0600143", "electromagnetic radiation monitor"]},
+       {"text": "A sensor in front of a conductive shield with a lossy backing", "any": ["conductive shield", "lossy"]},
+       {"text": "The railway survey studies reconfigurable intelligent surfaces", "any": ["reconfigurable intelligent surface", "reconfigurable intelligent surfaces"]}
+     ]},
+    {"id": "test-4", "split": "test",
+     "question": "Which patent regenerates a refinery catalyst, and how does the process work?",
+     "sources": ["patent:EP0610186"],
+     "facts": [
+       {"text": "Regeneration of spent fluidized catalytic cracking catalyst (EP0610186)", "any": ["EP0610186", "catalytic cracking"]},
+       {"text": "The catalyst is partially regenerated in a fast fluidized bed coke combustor", "any": ["coke combustor", "fast fluidized bed"]}
+     ]},
+    {"id": "test-5", "split": "test",
+     "question": "Which reference does the survey on algebraic dilatations cite most often, and what fields does the survey cover?",
+     "sources": ["ref:algebraic_dilatations/Ma23d", "article:algebraic_dilatations"],
+     "facts": [
+       {"text": "Most cited: Multi-centered dilatations and congruent isomorphisms", "any": ["multi-centered dilatations"]},
+       {"text": "It is cited 44 times", "any": ["cited 44 times", "44 times"]},
+       {"text": "The survey covers commutative algebra and algebraic geometry", "any": ["commutative algebra", "algebraic geometry"]}
+     ]},
+    {"id": "test-6", "split": "test",
+     "question": "Which patent describes a vehicle suspension strut, and which patent keeps a constant pressure in a dispensing container?",
+     "sources": ["patent:EP0614422", "patent:EP0639149"],
+     "facts": [
+       {"text": "A dual piston strut (EP0614422)", "any": ["EP0614422", "dual piston strut"]},
+       {"text": "It is a liquid spring suspension", "any": ["liquid spring"]},
+       {"text": "A dispensing apparatus with a pressure generator (EP0639149)", "any": ["EP0639149", "dispensing apparatus"]},
+       {"text": "It keeps a substantially constant pressure using pressurized gas", "any": ["constant pressure", "pressurized gas"]}
+     ]}
+  ]
+}

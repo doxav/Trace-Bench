@@ -127,7 +127,7 @@ llm:
 llm:
   provider: openrouter
   base_url: https://openrouter.ai/api/v1
-  model: openrouter/openai/gpt-4o-mini
+  model: openrouter/qwen/qwen4-35b-a3b
 ```
 
 Keep tasks/trainers/seeds identical, then compare `results.csv` and `leaderboard.csv`.

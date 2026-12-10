@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from trace_bench.config import load_config
+from trace_bench.llm import DEFAULT_OPENROUTER_MODEL
 from trace_bench.registry import load_task_bundle
 from trace_bench.runner import BenchRunner
 
@@ -23,7 +24,7 @@ def dea(monkeypatch, tmp_path):
     monkeypatch.setenv("DEA_REPO_ROOT", root)
     monkeypatch.setenv("OPENROUTER_API_KEY", "unit-secret")
     monkeypatch.setenv("OPENAI_API_KEY", "unit-secret")
-    monkeypatch.setenv("TRACE_LITELLM_MODEL", "openrouter/openai/gpt-4o-mini")
+    monkeypatch.setenv("TRACE_LITELLM_MODEL", DEFAULT_OPENROUTER_MODEL)
     monkeypatch.setenv("DEA_EMBEDDING_BACKEND", "hf")
     monkeypatch.setenv("DEA_EMBEDDING_MODEL", "local-test")
     monkeypatch.chdir(tmp_path)
@@ -54,7 +55,7 @@ def fake_generation(monkeypatch):
     def post(url, *, json, headers, timeout):
         assert url == "https://openrouter.ai/api/v1/chat/completions"
         assert headers["Authorization"] == "Bearer unit-secret"
-        assert json["model"] == "openai/gpt-4o-mini"
+        assert json["model"] == DEFAULT_OPENROUTER_MODEL.removeprefix("openrouter/")
         assert 0 < json["max_tokens"] <= 384
         assert "gold_summary" not in str(json)
         bodies.append(json)

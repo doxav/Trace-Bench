@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import csv
 import importlib
+import inspect
 import json
 import logging
 import multiprocessing
@@ -46,6 +49,9 @@ from trace_bench.registry import (
 )
 from trace_bench.resolve import merge_kwargs, resolve_trainer_kwargs
 from trace_bench.results import (
+    AGGREGATE_COLUMNS,
+    aggregate_results,
+    variant_label,
     RESULT_COLUMNS,
     build_leaderboard_rows,
     build_results_csv_row,
@@ -95,6 +101,34 @@ _TRAINER_ALIASES_REV: Dict[str, str] = {
     "GEPAUCBSearch": "GEPA-UCB",
     "GEPABeamPareto": "GEPA-Beam",
 }
+
+
+def _trainer_resolution(name: str) -> Dict[str, Any]:
+    """What a trainer id actually resolves to, for provenance in job_meta.
+
+    ``GEPA-*`` aliases target ``opto.features.gepa``, which only some OpenTrace
+    branches ship; elsewhere they silently resolve to ``ParetobasedPS``. Record
+    the class that ran and flag the fallback, so results are not reported as
+    GEPA when they are not.
+    """
+    algo = _resolve_algorithm(name)
+    if isinstance(algo, type):
+        resolved = f"{algo.__module__}.{algo.__qualname__}"
+    else:
+        resolved = str(algo)
+    fallback = (
+        name in _ALGORITHM_MAP
+        and isinstance(algo, type)
+        and (algo.__module__, algo.__name__) == _GEPA_COMPAT_FALLBACK
+    )
+    out: Dict[str, Any] = {"requested": name, "resolved": resolved, "compat_fallback": bool(fallback)}
+    if fallback:
+        out["note"] = (
+            f"{name} requested but {_ALGORITHM_MAP[name][0]} is not installed; "
+            f"ran {_GEPA_COMPAT_FALLBACK[1]} instead. For GEPA on any OpenTrace version use "
+            "OptimizeAnythingTrainer (OpenTrace experimental optimize_anything or the gepa package)."
+        )
+    return out
 
 
 def _resolve_algorithm(name: str):
@@ -314,40 +348,58 @@ def _snapshot_model_state(model: Any) -> Dict[str, Any]:
     return {"kind": type(model).__name__, "repr": str(model)}
 
 
-def _apply_model_state(model: Any, state: Dict[str, Any]) -> None:
+def _set_param_value(param: Any, value: Any) -> bool:
+    """Set a parameter's value; True on success.
+
+    Trace nodes expose ``data`` as a read-only property (no setter in any
+    OpenTrace release), so ``node.data = v`` raises and used to be swallowed:
+    the best state was silently never restored. Use the node's own ``_set``
+    (what optimisers use), then ``_data``, then a plain ``data`` attribute.
+    """
+    setter = getattr(param, "_set", None)
+    if callable(setter):
+        try:
+            setter(value)
+            return True
+        except Exception:
+            pass
+    if hasattr(param, "_data"):
+        try:
+            param._data = value
+            return True
+        except Exception:
+            pass
+    try:
+        param.data = value
+        return True
+    except Exception:
+        return False
+
+
+def _apply_model_state(model: Any, state: Dict[str, Any]) -> int:
     """Restore a model to a previously snapshotted state in-place.
 
     Works for Trace ``ParameterNode`` and models with a ``parameters()``
     method.  For DSPy agents the snapshot stores ``value=None`` so this
     becomes a safe no-op (DSPy compile already selects the best candidate).
+    Returns the number of parameters restored.
     """
+    restored = 0
     if isinstance(model, ParameterNode):
         value = (state.get("parameter") or {}).get("value")
         if value is not None:
-            try:
-                if hasattr(model, "_set"):
-                    model._set(value)
-                else:
-                    model.data = value
-            except Exception:
-                pass
+            restored += int(_set_param_value(model, value))
     elif hasattr(model, "parameters"):
         try:
             params = list(model.parameters())
         except Exception:
-            return
+            return 0
         for entry in state.get("parameters") or []:
             idx = entry.get("index")
             value = entry.get("value")
             if idx is not None and value is not None and idx < len(params):
-                try:
-                    node = params[idx]
-                    if hasattr(node, "_set"):
-                        node._set(value)  # Trace nodes expose a read-only data property.
-                    else:
-                        node.data = value
-                except Exception:
-                    pass
+                restored += int(_set_param_value(params[idx], value))
+    return restored
 
 
 def _select_best_state(initial_state: Dict[str, Any], final_state: Dict[str, Any], score_initial: Any, score_final: Any) -> Dict[str, Any]:
@@ -357,6 +409,89 @@ def _select_best_state(initial_state: Dict[str, Any], final_state: Dict[str, Any
     except Exception:
         pass
     return initial_state or final_state
+
+
+def _choose_best(
+    bundle: Dict[str, Any],
+    initial: Dict[str, Any],
+    final: Dict[str, Any],
+    initial_state: Dict[str, Any],
+    final_state: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Any, Dict[str, Any]]:
+    """Pick initial or final state; returns ``(best_state, score_val, selection)``.
+
+    Without a multi-objective config this is the historical rule (keep the
+    final state unless its scalar validation score is lower). When the bundle
+    carries an ``ObjectiveConfig`` in ``weighted`` or ``pareto`` mode and both
+    evaluations produced per-metric means, the same rule the trainer optimised
+    is used (``opto.trainer.objectives.select_best``; ties keep the final
+    state), so the reported best state matches the stated objective.
+    """
+    si, sf = initial.get("score"), final.get("score")
+    cfg = bundle.get("objective_config")
+    mi, mf = initial.get("metrics"), final.get("metrics")
+    mode = getattr(cfg, "mode", None)
+    fallback_note = ""
+    if mode in ("weighted", "pareto") and isinstance(mi, dict) and isinstance(mf, dict) and mi and mf:
+        try:
+            from opto.trainer.objectives import select_best
+
+            idx = select_best([(dict(mf), "final"), (dict(mi), "initial")], cfg)
+            chosen = "final" if idx == 0 else "initial"
+            return (
+                final_state if chosen == "final" else initial_state,
+                sf if chosen == "final" else si,
+                {"rule": f"objective_config:{mode}", "chosen": chosen,
+                 "metrics_initial": mi, "metrics_final": mf},
+            )
+        except Exception as exc:
+            fallback_note = f"objective selection failed ({type(exc).__name__}: {exc}); scalar rule used"
+    best = _select_best_state(initial_state, final_state, si, sf)
+    if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
+        score_val = max(si, sf)
+    else:
+        score_val = sf if sf is not None else si
+    selection = {"rule": "scalar_max", "chosen": "final" if best is final_state else "initial"}
+    if fallback_note:
+        selection["note"] = fallback_note
+    return best, score_val, selection
+
+
+def _evaluation_record(
+    initial: Dict[str, Any], final: Dict[str, Any], test: Optional[Dict[str, Any]], selection: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Per-example and per-metric evaluation details persisted per job."""
+    keep = ("dataset", "n", "score", "per_example", "metrics", "metrics_error", "per_example_metrics")
+    rec: Dict[str, Any] = {
+        "val_initial": {k: initial.get(k) for k in keep if k in initial},
+        "val_final": {k: final.get(k) for k in keep if k in final},
+        "selection": selection,
+    }
+    if test is not None:
+        rec["test"] = {k: test.get(k) for k in keep if k in test}
+    a, b = initial.get("per_example"), final.get("per_example")
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and a:
+        try:
+            from trace_bench.stats import paired_comparison
+
+            rec["val_final_vs_initial"] = paired_comparison(a, b, n_boot=2000, seed=0)
+        except Exception:
+            pass
+    return rec
+
+
+def _job_checks(bundle: Dict[str, Any], initial_state: Dict[str, Any], best_state: Dict[str, Any]) -> Dict[str, Any]:
+    """Cheap, read-only checks stored with each job (see trace_bench.checks)."""
+    out: Dict[str, Any] = {}
+    try:
+        from trace_bench.checks import check_split_overlap, validate_candidate
+
+        ov = check_split_overlap(bundle)
+        out["split_overlap"] = ov
+        out["candidate_warnings"] = validate_candidate(bundle, initial_state or {}, best_state or {})
+    except Exception as exc:  # checks must never fail a job
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
 
 
 def _token_scope_note() -> str:
@@ -412,7 +547,7 @@ def _extract_response(model: Any, input_value: Any) -> Any:
     return getattr(model, "data", model)
 
 
-def _stub_bundle(bundle: Dict[str, Any], mode: str, artifacts_dir: Path | None = None) -> None:
+def _stub_bundle(bundle: Dict[str, Any], mode: str) -> None:
     """Replace param.llm with a DummyLLM when mode is 'stub'.
 
     Must be called before any evaluation (including the initial score snapshot)
@@ -420,9 +555,6 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str, artifacts_dir: Path | None =
     dict is shared between the initial eval, training, and final eval, so a
     single call here covers all three.
     """
-    set_context = getattr(bundle.get("guide"), "set_trace_bench_context", None)
-    if callable(set_context):
-        set_context(mode=mode, artifacts_dir=artifacts_dir)
     if mode != "stub":
         return
     try:
@@ -431,7 +563,10 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str, artifacts_dir: Path | None =
         def _dummy_response(*_args, **_kwargs):
             return '{"suggestion": {}}'
 
-        dummy = DummyLLM(_dummy_response)
+        # A task may ship its own offline stand-in (``bundle["stub_llm"]``),
+        # e.g. a rule-based LLM whose answers depend on the trainable prompts,
+        # so that stub runs show optimisation instead of a constant output.
+        dummy = bundle.get("stub_llm") or DummyLLM(_dummy_response)
         param = bundle.get("param")
         if param is not None and hasattr(param, "llm"):
             try:
@@ -442,7 +577,28 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str, artifacts_dir: Path | None =
         pass
 
 
+def _guide_eval_context(guide: Any):
+    """Context in which a guide is used for *evaluation*, not training.
+
+    Guides that behave differently during evaluation (e.g. a human-feedback
+    wrapper that must not ask a human, an LLM judge that caches) expose
+    ``evaluation_context()``; other guides get a no-op context.
+    """
+    fn = getattr(guide, "evaluation_context", None)
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:
+            pass
+    return contextlib.nullcontext()
+
+
 def _score_dataset(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name: str) -> Dict[str, Any]:
+    with _guide_eval_context(bundle["guide"]):
+        return _score_dataset_impl(bundle, dataset, dataset_name)
+
+
+def _score_dataset_impl(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name: str) -> Dict[str, Any]:
     guide = bundle["guide"]
     inputs = dataset.get("inputs") or []
     infos = dataset.get("infos") or dataset.get("info") or []
@@ -452,6 +608,9 @@ def _score_dataset(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name
 
     scores: List[float] = []
     feedbacks: List[str] = []
+    want_metrics = _guide_has_score_dict(guide)
+    score_dicts: List[Dict[str, float]] = []
+    metrics_error: Optional[str] = None
     for i in range(n):
         task_input = inputs[i]
         task_info = infos[i]
@@ -467,11 +626,50 @@ def _score_dataset(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name
         except Exception:
             return {"score": score, "feedback": f"{dataset_name}: non_numeric_score[{i}]: {feedback}"}
         feedbacks.append(str(feedback))
+        if want_metrics and metrics_error is None:
+            try:
+                sd = guide.get_score_dict(task_input, response, task_info)
+                score_dicts.append({str(k): float(v) for k, v in dict(sd).items()})
+            except Exception as exc:
+                metrics_error = f"{type(exc).__name__}: {exc}"
 
-    return {
+    out: Dict[str, Any] = {
         "score": sum(scores) / len(scores),
         "feedback": f"{dataset_name}: mean over {len(scores)} examples. " + " | ".join(feedbacks[:3]),
+        "dataset": dataset_name,
+        "n": len(scores),
+        "per_example": scores,
     }
+    if want_metrics:
+        if metrics_error is None and score_dicts:
+            out["metrics"] = _mean_score_dicts(score_dicts)
+            out["per_example_metrics"] = score_dicts
+        else:
+            out["metrics"] = None
+            out["metrics_error"] = metrics_error
+    return out
+
+
+def _guide_has_score_dict(guide: Any) -> bool:
+    """True when the guide reports several metrics (overrides get_score_dict)."""
+    fn = getattr(type(guide), "get_score_dict", None)
+    if fn is None:
+        return False
+    try:
+        from opto.trainer.guide import Guide as _OptoGuide
+    except Exception:
+        return True
+    return fn is not getattr(_OptoGuide, "get_score_dict", None)
+
+
+def _mean_score_dicts(score_dicts: List[Dict[str, float]]) -> Dict[str, float]:
+    keys = sorted({k for sd in score_dicts for k in sd})
+    out: Dict[str, float] = {}
+    for k in keys:
+        vals = [sd[k] for sd in score_dicts if k in sd]
+        if vals:
+            out[k] = sum(vals) / len(vals)
+    return out
 
 
 def _evaluation_dataset(bundle: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
@@ -543,7 +741,7 @@ def _train_bundle(
             def _dummy_response(*_args, **_kwargs):
                 return '{"suggestion": {}}'
 
-            dummy = DummyLLM(_dummy_response)
+            dummy = bundle.get("stub_optimizer_llm") or DummyLLM(_dummy_response)
             if isinstance(optimizer_kwargs, list):
                 for item in optimizer_kwargs:
                     item.setdefault("llm", dummy)
@@ -588,6 +786,9 @@ def _train_bundle(
     if mode == "stub" and not uses_trace_optimizer:
         if getattr(algo, "FRAMEWORK", None) == "dspy":
             kwargs.setdefault("dspy_lm", "stub")
+        # Task-provided offline proposer for reflective trainers (GEPA / optimize_anything).
+        if bundle.get("stub_proposer") is not None and _accepts_kwarg(getattr(algo, "train", None), "proposer"):
+            kwargs.setdefault("proposer", bundle["stub_proposer"])
 
     # Pass through multi-objective config from bundle if present
     objective_config = bundle.get("objective_config")
@@ -706,6 +907,112 @@ def _train_bundle(
             "trainer_kwargs": kwargs,
             "optimizer_kwargs": optimizer_kwargs,
         }
+
+
+def _select_trainables(
+    model: Any,
+    include: Optional[List[str]] = None,
+    exclude: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Freeze every trainable parameter not selected; returns what was chosen.
+
+    Names match a node's full name (``meta_instructions:0``) or its base
+    (``meta_instructions``; node names carry a global counter). ``include``
+    keeps only the matching parameters trainable; ``exclude`` freezes the
+    matching ones. Unknown names, or a selection leaving nothing trainable,
+    raise ``ValueError`` so a typo cannot silently run the full search.
+    Parameters that were already frozen stay frozen.
+    """
+    include = [str(x) for x in (include or [])]
+    exclude = [str(x) for x in (exclude or [])]
+    if not include and not exclude:
+        return {}
+    if isinstance(model, ParameterNode):
+        params = [model]
+    elif hasattr(model, "parameters") and callable(model.parameters):
+        params = list(model.parameters())
+    else:
+        raise ValueError(f"trainable_params/frozen_params not supported for {type(model).__name__}")
+    trainable = [p for p in params if getattr(p, "trainable", False)]
+    names = {id(p): str(getattr(p, "name", "") or "") for p in trainable}
+
+    def match(p: Any, wanted: List[str]) -> bool:
+        n = names[id(p)]
+        return n in wanted or n.split(":", 1)[0] in wanted
+
+    for label, wanted in (("trainable_params", include), ("frozen_params", exclude)):
+        unknown = [w for w in wanted if not any(names[id(p)] == w or names[id(p)].split(":", 1)[0] == w for p in trainable)]
+        if unknown:
+            raise ValueError(f"{label}: unknown parameter(s) {unknown}; trainable: {sorted(names.values())}")
+    keep = [p for p in trainable if (not include or match(p, include)) and not match(p, exclude)]
+    if not keep:
+        raise ValueError("trainable_params/frozen_params leave no trainable parameter")
+    # Identity, not ``in``: Trace nodes overload ``==`` (two nodes holding 0.0
+    # compare equal), so list membership would freeze nothing.
+    keep_ids = {id(p) for p in keep}
+    for p in trainable:
+        if id(p) not in keep_ids:
+            p.trainable = False
+    return {
+        "trainable": sorted(names[id(p)] for p in keep),
+        "frozen": sorted(names[id(p)] for p in trainable if id(p) not in keep_ids),
+    }
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return name in sig.parameters or any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _apply_guide_wrappers(bundle: Dict[str, Any], params: Dict[str, Any], job_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Wrap ``bundle["guide"]`` as the job's params ask; returns what was applied.
+
+    * ``feedback_template``: a preset name or a template string, rendered by
+      :class:`trace_bench.feedback.FeedbackTemplateGuide` (score untouched);
+    * ``human_feedback``: ``{policy, k, patience, threshold, merge, replay,
+      match, reuse}``. Human feedback is replayed from a recorded decision log
+      (``replay``: JSONL path), so a human-assisted session can be re-run
+      over seeds and trainers like any automatic job. Requests and answers
+      are logged in ``<job>/artifacts/decisions.jsonl``.
+    """
+    applied: Dict[str, Any] = {}
+    template = (params or {}).get("feedback_template")
+    if template:
+        from trace_bench.feedback import FeedbackTemplateGuide
+
+        bundle["guide"] = FeedbackTemplateGuide(bundle["guide"], str(template))
+        applied["feedback_template"] = str(template)
+    hf = (params or {}).get("human_feedback")
+    if hf:
+        from trace_bench.hitl import DecisionLog, FeedbackPolicy, HumanFeedbackGuide, HumanGate, ReplayResponder
+
+        hf = dict(hf) if isinstance(hf, dict) else {"policy": str(hf)}
+        policy = FeedbackPolicy(**{k: hf[k] for k in ("k", "patience", "min_delta", "threshold") if k in hf},
+                                mode=str(hf.get("policy", "first_k")))
+        replay = hf.get("replay")
+        if not replay:
+            raise ValueError("human_feedback needs 'replay': a decision log (JSONL) to replay")
+        responder = ReplayResponder(DecisionLog.read(replay), kind="feedback", match=hf.get("match"),
+                                    reuse=bool(hf.get("reuse", False)))
+        log_path = (Path(job_dir) / "artifacts" / "decisions.jsonl") if job_dir else None
+        gate = HumanGate(responder=responder, log=DecisionLog(log_path))
+        bundle["guide"] = HumanFeedbackGuide(bundle["guide"], gate, policy,
+                                             calls_per_step=int(hf.get("calls_per_step", 1)),
+                                             merge=str(hf.get("merge", "append")))
+        applied["human_feedback"] = {"policy": policy.mode, "k": policy.k, "replay": str(replay),
+                                     "match": hf.get("match"), "reuse": bool(hf.get("reuse", False))}
+    return applied
+
+
+def _apply_trainable_selection(bundle: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
+    return _select_trainables(
+        bundle["param"],
+        include=(params or {}).get("trainable_params"),
+        exclude=(params or {}).get("frozen_params"),
+    )
 
 
 def _has_trainables(model: Any) -> bool:
@@ -932,6 +1239,8 @@ def _subprocess_job_target(
         os.replace(tmp, target)
 
     start = _time.time()
+    os.environ["TRACE_BENCH_MODE"] = str(mode)
+
     # Re-apply LLM config in the spawned subprocess (spawn context does not
     # inherit in-memory dspy.settings state from the parent process).
     if llm_cfg:
@@ -976,7 +1285,31 @@ def _subprocess_job_target(
                 eval_kwargs = dict(eval_kwargs)
                 eval_kwargs["framework"] = trainer_framework
             bundle = load_task_bundle(task_id, tasks_root, eval_kwargs=eval_kwargs)
-            _stub_bundle(bundle, mode, Path(stdout_log).parent / "artifacts")
+            # Provide job-scoped paths to context-aware guides.
+            job_dir = Path(stdout_log).parent
+            try:
+                guide_obj = bundle.get("guide")
+                if guide_obj is not None and hasattr(guide_obj, "set_trace_bench_context"):
+                    guide_obj.set_trace_bench_context(
+                        run_id="",
+                        job_id=str(job_dir.name),
+                        task_id=str(task_id),
+                        suite=str(task_id.split(":", 1)[0] if ":" in task_id else ""),
+                        mode=str(mode),
+                        job_dir=str(job_dir),
+                        artifacts_dir=str(job_dir / "artifacts"),
+                        tb_dir=str(job_dir / "tb"),
+                        runs_dir=str(job_dir.parent.parent if job_dir.parent.name == "jobs" else job_dir.parent),
+                    )
+            except Exception:
+                pass
+
+            _stub_bundle(bundle, mode)
+            wrapper_error, guide_wrappers = None, {}
+            try:
+                guide_wrappers = _apply_guide_wrappers(bundle, params, job_dir)
+            except (ValueError, TypeError, OSError) as exc:
+                wrapper_error = f"guide_wrapper_error: {exc}"
             runtime = _resolve_runtime_from_bundle(bundle, trainer_spec, params)
             payload.update(
                 {
@@ -990,7 +1323,17 @@ def _subprocess_job_target(
                 }
             )
 
-            if not _has_trainables(bundle["param"]):
+            try:
+                payload["trainable_selection"] = _apply_trainable_selection(bundle, params)
+                if guide_wrappers:
+                    payload["trainable_selection"] = {**payload["trainable_selection"], "guide_wrappers": guide_wrappers}
+                selection_error = None
+            except ValueError as exc:
+                selection_error = str(exc)
+            if selection_error or wrapper_error:
+                payload["status"] = "failed"
+                payload["feedback"] = wrapper_error or f"trainable_selection_error: {selection_error}"
+            elif not _has_trainables(bundle["param"]):
                 payload["status"] = "failed"
                 payload["feedback"] = "no_trainable_parameters"
             else:
@@ -1031,25 +1374,20 @@ def _subprocess_job_target(
                 if payload["status"] != "failed":
                     payload["feedback"] = final.get("feedback") or payload["feedback"]
 
-                si, sf = payload["score_val_initial"], payload["score_val_final"]
-                if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
-                    payload["score_val"] = max(si, sf)
-                else:
-                    payload["score_val"] = sf if sf is not None else si
-
                 payload["final_state"] = _snapshot_model_state(bundle["param"])
-                payload["best_state"] = _select_best_state(
-                    payload["initial_state"],
-                    payload["final_state"],
-                    payload["score_val_initial"],
-                    payload["score_val_final"],
+                payload["best_state"], payload["score_val"], selection = _choose_best(
+                    bundle, initial, final, payload["initial_state"], payload["final_state"],
                 )
 
                 test_ds = bundle.get("test_dataset")
+                test_eval = None
                 if isinstance(test_ds, dict) and test_ds.get("inputs"):
                     # Evaluate on test using the best-val candidate state.
                     _apply_model_state(bundle["param"], payload["best_state"])
-                    payload["score_test"] = _score_dataset(bundle, test_ds, "test_dataset").get("score")
+                    test_eval = _score_dataset(bundle, test_ds, "test_dataset")
+                    payload["score_test"] = test_eval.get("score")
+                payload["evaluation"] = _evaluation_record(initial, final, test_eval, selection)
+                payload["evaluation"]["checks"] = _job_checks(bundle, payload["initial_state"], payload["best_state"])
 
                 payload.update(_extract_token_usage(payload["resolved_optimizer_kwargs"]))
 
@@ -1129,6 +1467,7 @@ class BenchRunner:
         random.seed(self.config.seeds[0] if self.config.seeds else 123)
         self.artifacts: Optional[RunArtifacts] = None
         self._bundle_cache: Dict[str, Dict[str, Any]] = {}
+        self._bundle_claim_lock = threading.Lock()
         self._csv_lock = threading.Lock()
 
     def _bundle_cache_key(self, task: TaskConfig) -> str:
@@ -1151,6 +1490,31 @@ class BenchRunner:
         if entry["bundle"] is None or entry["bundle"].get("cache_bundle", True):
             self._bundle_cache[key] = entry
         return entry["status"], entry.get("bundle"), entry.get("error")
+
+    def _get_job_bundle(self, task: TaskConfig) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+        """Bundle for *executing* one job: never shared with another job.
+
+        Training mutates the bundle (parameters, DSPy programs replacing
+        ``bundle["param"]``, stateful guides/environments). The cached bundle is
+        handed to the first job only; later jobs on the same task get a fresh
+        load, so every job starts from the task's initial state and parallel
+        workers never share mutable objects.
+        """
+        status, bundle, error = self._get_bundle(task)
+        if status != "ok" or bundle is None or not bundle.get("cache_bundle", True):
+            return status, bundle, error
+        key = self._bundle_cache_key(task)
+        with self._bundle_claim_lock:
+            entry = self._bundle_cache[key]
+            if not entry.get("claimed"):
+                entry["claimed"] = True
+                return status, bundle, error
+        try:
+            return "ok", load_task_bundle(task.id, self.tasks_root, eval_kwargs=task.eval_kwargs), None
+        except NotImplementedError as exc:
+            return "skipped", None, str(exc)
+        except Exception as exc:
+            return "failed", None, f"task_load_error: {exc}"
 
     # ------------------------------------------------------------------
     # Resume: check existing job status and decide whether to skip
@@ -1428,6 +1792,15 @@ class BenchRunner:
                 writer.writeheader()
                 writer.writerows(leaderboard_rows)
 
+        params_by_job = {j.job_id: j.params for j in jobs}
+        aggregate_rows = aggregate_results(
+            [{**row, "variant": variant_label(params_by_job.get(row.get("job_id")))} for row in results])
+        if aggregate_rows:
+            with (self.artifacts.run_dir / "aggregate.csv").open("w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=AGGREGATE_COLUMNS)
+                writer.writeheader()
+                writer.writerows(aggregate_rows)
+
         write_files_index(self.artifacts.files_index_json, _build_files_index(self.artifacts, manifest_jobs))
 
         log_run_end(mlflow_ctx, summary_payload)
@@ -1478,7 +1851,7 @@ class BenchRunner:
             with job_artifacts.stdout_log.open("a", encoding="utf-8", errors="ignore") as _logf, redirect_stdout(_logf), redirect_stderr(_logf):
                 started = time.monotonic()
                 try:
-                    payload = self._run_job_inprocess(job)
+                    payload = self._run_job_inprocess(job, job_artifacts)
                 except Exception as exc:
                     if job.suite != "dea":
                         raise
@@ -1574,6 +1947,29 @@ class BenchRunner:
             "state_files": state_paths,
             "tb_logdir": tb_rel,
         }
+        if payload.get("trainable_selection"):
+            job_meta["trainable_selection"] = payload["trainable_selection"]
+        try:
+            job_meta["trainer_resolution"] = _trainer_resolution(job.trainer_id)
+        except Exception as exc:
+            job_meta["trainer_resolution"] = {"requested": job.trainer_id, "error": str(exc)}
+        evaluation = payload.get("evaluation")
+        if isinstance(evaluation, dict):
+            write_json(job_artifacts.artifacts_dir / "evaluation.json", evaluation)
+            job_meta["evaluation_file"] = (Path("jobs") / job.job_id / "artifacts" / "evaluation.json").as_posix()
+            job_meta["selection"] = evaluation.get("selection")
+            job_meta["metrics_val_initial"] = (evaluation.get("val_initial") or {}).get("metrics")
+            job_meta["metrics_val_final"] = (evaluation.get("val_final") or {}).get("metrics")
+            job_meta["metrics_test"] = (evaluation.get("test") or {}).get("metrics")
+            checks = evaluation.get("checks") or {}
+            job_meta["warnings"] = (
+                [{"check": "split_overlap", **(checks.get("split_overlap") or {})}]
+                if (checks.get("split_overlap") or {}).get("ok") is False else []
+            ) + list(checks.get("candidate_warnings") or [])
+        if (job_meta.get("trainer_resolution") or {}).get("compat_fallback"):
+            job_meta.setdefault("warnings", []).append(
+                {"check": "trainer_fallback", **job_meta["trainer_resolution"]}
+            )
         write_job_meta(job_artifacts.job_meta, job_meta)
         initial_state = payload.get("initial_state") or {}
         final_state = payload.get("final_state") or {}
@@ -1624,13 +2020,16 @@ class BenchRunner:
     # In-process job execution (no timeout)
     # ------------------------------------------------------------------
 
-    def _run_job_inprocess(self, job: JobSpec) -> Dict[str, Any]:
+    def _run_job_inprocess(self, job: JobSpec, job_artifacts: JobArtifacts) -> Dict[str, Any]:
         """Execute a job in the current process. Uses bundle cache."""
         start_time = time.time()
+        # Expose the run mode to guides/evaluators (useful for offline CI).
+        os.environ["TRACE_BENCH_MODE"] = str(self.config.mode)
+
         status = "ok"
         feedback: Optional[str] = None
 
-        status_hint, bundle, bundle_error = self._get_bundle(job.task)
+        status_hint, bundle, bundle_error = self._get_job_bundle(job.task)
         if status_hint != "ok":
             status = status_hint
             feedback = bundle_error
@@ -1653,9 +2052,29 @@ class BenchRunner:
         resolved_optimizer_kwargs: Dict[str, Any] = runtime["resolved_optimizer_kwargs"]
         resolved_guide_kwargs = runtime["resolved_guide_kwargs"]
         resolved_logger_kwargs = runtime["resolved_logger_kwargs"]
+        evaluation: Optional[Dict[str, Any]] = None
+        trainable_selection: Dict[str, Any] = {}
 
         if bundle is not None and status == "ok":
             runtime = _resolve_runtime_from_bundle(bundle, job.trainer, job.params)
+            # Allow guides to write job-scoped artifacts (e.g., external benchmarks).
+            guide_obj = bundle.get("guide")
+            if guide_obj is not None and hasattr(guide_obj, "set_trace_bench_context"):
+                try:
+                    guide_obj.set_trace_bench_context(
+                        run_id=str(self.config.run_id or ""),
+                        job_id=str(job.job_id),
+                        task_id=str(job.task_id),
+                        suite=str(job.suite),
+                        mode=str(self.config.mode),
+                        job_dir=str(job_artifacts.job_dir),
+                        artifacts_dir=str(job_artifacts.artifacts_dir),
+                        tb_dir=str(job_artifacts.tb_dir),
+                        runs_dir=str(self.artifacts.run_dir if self.artifacts else ""),
+                    )
+                except Exception:
+                    pass
+
             resolved_optimizer = runtime["resolved_optimizer"]
             resolved_guide = runtime["resolved_guide"]
             resolved_logger = runtime["resolved_logger"]
@@ -1663,12 +2082,27 @@ class BenchRunner:
             resolved_optimizer_kwargs = runtime["resolved_optimizer_kwargs"]
             resolved_guide_kwargs = runtime["resolved_guide_kwargs"]
             resolved_logger_kwargs = runtime["resolved_logger_kwargs"]
-            if not _has_trainables(bundle["param"]):
+            try:
+                trainable_selection = _apply_trainable_selection(bundle, job.params)
+                selection_error = None
+            except ValueError as exc:
+                selection_error = str(exc)
+            wrapper_error = None
+            try:
+                guide_wrappers = _apply_guide_wrappers(bundle, job.params, job_artifacts.job_dir)
+                if guide_wrappers:
+                    trainable_selection = {**trainable_selection, "guide_wrappers": guide_wrappers}
+            except (ValueError, TypeError, OSError) as exc:
+                wrapper_error = f"guide_wrapper_error: {exc}"
+            if selection_error or wrapper_error:
+                status = "failed"
+                feedback = wrapper_error or f"trainable_selection_error: {selection_error}"
+            elif not _has_trainables(bundle["param"]):
                 status = "failed"
                 feedback = "no_trainable_parameters"
             else:
                 assert self.artifacts is not None
-                _stub_bundle(bundle, self.config.mode, self.artifacts.jobs_dir / job.job_id / "artifacts")
+                _stub_bundle(bundle, self.config.mode)
                 initial_state = _snapshot_model_state(bundle["param"])
                 initial = _evaluate_bundle(bundle)
                 score_val_initial = initial.get("score")
@@ -1702,25 +2136,20 @@ class BenchRunner:
                 if status != "failed":
                     feedback = final.get("feedback") or feedback
 
-                si, sf = score_val_initial, score_val_final
-                if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
-                    score_val = max(si, sf)
-                else:
-                    score_val = sf if sf is not None else si
-
                 final_state = _snapshot_model_state(bundle["param"])
-                best_state = _select_best_state(
-                    initial_state,
-                    final_state,
-                    score_val_initial,
-                    score_val_final,
+                best_state, score_val, selection = _choose_best(
+                    bundle, initial, final, initial_state, final_state,
                 )
 
                 test_ds = bundle.get("test_dataset")
+                test_eval = None
                 if isinstance(test_ds, dict) and test_ds.get("inputs"):
                     # Evaluate on test using the best-val candidate state.
                     _apply_model_state(bundle["param"], best_state)
-                    score_test = _score_dataset(bundle, test_ds, "test_dataset").get("score")
+                    test_eval = _score_dataset(bundle, test_ds, "test_dataset")
+                    score_test = test_eval.get("score")
+                evaluation = _evaluation_record(initial, final, test_eval, selection)
+                evaluation["checks"] = _job_checks(bundle, initial_state, best_state)
 
                 usage = _extract_token_usage(resolved_optimizer_kwargs)
                 prompt_tokens = usage["prompt_tokens"]
@@ -1748,6 +2177,8 @@ class BenchRunner:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
+            "evaluation": evaluation,
+            "trainable_selection": trainable_selection,
         }
 
     # ------------------------------------------------------------------

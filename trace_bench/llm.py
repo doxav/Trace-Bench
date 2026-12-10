@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 
+DEFAULT_OPENROUTER_MODEL = "openrouter/qwen/qwen4-35b-a3b"
+
+
 def openai_compatible_model_name(model: str) -> str:
     """Return the model identifier expected by OpenAI-compatible clients."""
     if not isinstance(model, str):

@@ -163,6 +163,41 @@ tail -f runs/<run_id>/jobs/<job_id>/events.jsonl
 
 ---
 
+## Human in the loop: Optimisation setup and Human review tabs
+
+Two tabs, added with `register_ui_tab` by the process that owns the agent
+(see `notebooks/11_information_retrieval_with_HITL.ipynb`):
+
+```python
+from trace_bench.ui import register_ui_tab, build_ui
+from trace_bench.ui.setup_tab import setup_tab_builder
+from trace_bench.ui.human_tab import gate_tab_builder
+
+register_ui_tab("Optimisation setup", setup_tab_builder(task_id, agent, metrics=[...], on_start=start))
+register_ui_tab("Human review", gate_tab_builder(gate))   # gate: trace_bench.hitl.HumanGate
+build_ui("runs").launch(prevent_thread_lock=True)
+```
+
+**Optimisation setup** writes one session config: (1) targets (the agent's
+trainable parameters), (2) scoring (scalar, or weighted / Pareto over the
+guide's metrics), (3) the feedback template, with a preview on a real output,
+(4) when a human gives feedback (`never`, `every_step`, `first_k`,
+`on_stagnation`, `low_score`), (5) when a human picks among candidates
+(`never`, `each_step`, `close_scores`, `final`). *Start session* calls your
+`on_start(session)` (e.g. `trace_bench.hitl_loop.run_session` in a thread);
+*Show benchmark config* exports a BenchRunner config with an automatic and a
+replayed-human variant.
+
+**Human review** lists the running session's requests: the machine feedback
+(draft) or the candidate shortlist, and sends your answer, the draft unchanged,
+or nothing (the request's default after the gate's timeout). Every decision is
+appended to the gate's `DecisionLog` (JSONL).
+
+The tabs need Gradio >= 5.23 to launch (5.20 fails on the API schema of JSON
+components). Behind an HTTP proxy, add `127.0.0.1,localhost` to `NO_PROXY`.
+
+---
+
 ## Common workflows
 
 1. **Quick smoke test**: pick `configs/smoke.yaml` from the picker, set mode

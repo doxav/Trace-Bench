@@ -146,7 +146,7 @@ class DocumentGuide(Guide):
         self.directory: Path | None = None
 
     def set_trace_bench_context(
-        self, *, mode: str, artifacts_dir: str | Path | None = None
+        self, *, mode: str, artifacts_dir: str | Path | None = None, **context: Any
     ) -> None:
         """Set the execution mode and artifact directory for this job."""
         if mode not in {"stub", "real"}:
