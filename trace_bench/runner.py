@@ -1159,6 +1159,7 @@ class BenchRunner:
         random.seed(self.config.seeds[0] if self.config.seeds else 123)
         self.artifacts: Optional[RunArtifacts] = None
         self._bundle_cache: Dict[str, Dict[str, Any]] = {}
+        self._bundle_claim_lock = threading.Lock()
         self._csv_lock = threading.Lock()
 
     def _bundle_cache_key(self, task: TaskConfig) -> str:
@@ -1179,6 +1180,31 @@ class BenchRunner:
             entry = {"status": "failed", "bundle": None, "error": f"task_load_error: {exc}"}
         self._bundle_cache[key] = entry
         return entry["status"], entry.get("bundle"), entry.get("error")
+
+    def _get_job_bundle(self, task: TaskConfig) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+        """Bundle for *executing* one job: never shared with another job.
+
+        Training mutates the bundle (parameters, DSPy programs replacing
+        ``bundle["param"]``, stateful guides/environments). The cached bundle is
+        handed to the first job only; later jobs on the same task get a fresh
+        load, so every job starts from the task's initial state and parallel
+        workers never share mutable objects.
+        """
+        status, bundle, error = self._get_bundle(task)
+        if status != "ok" or bundle is None:
+            return status, bundle, error
+        key = self._bundle_cache_key(task)
+        with self._bundle_claim_lock:
+            entry = self._bundle_cache[key]
+            if not entry.get("claimed"):
+                entry["claimed"] = True
+                return status, bundle, error
+        try:
+            return "ok", load_task_bundle(task.id, self.tasks_root, eval_kwargs=task.eval_kwargs), None
+        except NotImplementedError as exc:
+            return "skipped", None, str(exc)
+        except Exception as exc:
+            return "failed", None, f"task_load_error: {exc}"
 
     # ------------------------------------------------------------------
     # Resume: check existing job status and decide whether to skip
@@ -1645,7 +1671,7 @@ class BenchRunner:
         status = "ok"
         feedback: Optional[str] = None
 
-        status_hint, bundle, bundle_error = self._get_bundle(job.task)
+        status_hint, bundle, bundle_error = self._get_job_bundle(job.task)
         if status_hint != "ok":
             status = status_hint
             feedback = bundle_error
