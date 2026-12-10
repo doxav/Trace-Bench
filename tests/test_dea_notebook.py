@@ -23,13 +23,19 @@ def _execute(*ids, **scope):
     return scope
 
 
-def test_dea_notebook_is_clean_and_executable():
+def test_dea_notebook_preserves_live_results_and_is_executable() -> None:
+    """Check the saved execution alongside the portable cell sources."""
     cells = _cells()
     for name, cell in cells.items():
-        assert cell["outputs"] == [] and cell["execution_count"] is None
+        assert isinstance(cell["execution_count"], int)
+        assert all(output["output_type"] != "error" for output in cell["outputs"])
+        assert "sk-or-" not in json.dumps(cell["outputs"])
         source = "".join(cell["source"])
         compile(source, name, "exec")
         assert "sk-or-" not in source and "--share" not in source
+    live_results = json.dumps(cells["real"]["outputs"])
+    assert "openrouter/qwen/qwen4-35b-a3b" in live_results
+    assert all(trainer in live_results for trainer in ("NoOpTrainer", "PrioritySearch"))
     assert "serve_kernel_port_as_iframe" in "".join(cells["interface"]["source"])
 
 
@@ -62,7 +68,7 @@ def test_dea_notebook_refuses_failed_jobs_even_when_cli_exits_zero(tmp_path):
     read = _execute("options", "commands", ROOT=tmp_path)["read_results"]
     csv_file = folder / "results.csv"
     csv_file.write_text("task_id,status\ndea:demo,failed\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="failed"):
+    with pytest.raises(RuntimeError, match="missing or incomplete"):
         read(output)
     csv_file.write_text("task_id,status\ndea:demo,ok\n", encoding="utf-8")
     run, rows = read(output)
