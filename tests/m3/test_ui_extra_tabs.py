@@ -63,8 +63,8 @@ def test_build_ui_adds_tabs_after_builtins(tmp_path):
     register_ui_tab("Registered", two_args)
     demo = build_ui(str(tmp_path), tasks_root=str(tmp_path), extra_tabs=[("Passed", one_arg)])
     labels = _tab_labels(demo)
-    assert labels[:3] == ["Launch Run", "Browse Runs", "Job Inspector"]
-    assert labels[3:] == ["Registered", "Passed"]
+    assert labels[:4] == ["Launch Run", "Browse Runs", "Job Inspector", "Compare"]
+    assert labels[4:] == ["Registered", "Passed"]
     assert seen["ctx"].runs_dir == str(tmp_path)
     assert seen["ctx"].tasks_root == str(tmp_path)
     assert demo.trace_bench_failed_tabs == []
@@ -104,4 +104,4 @@ def test_build_ui_without_gradio_returns_none(monkeypatch):
 
 def test_builtin_tabs_unchanged_without_extras(tmp_path):
     demo = build_ui(str(tmp_path))
-    assert _tab_labels(demo) == ["Launch Run", "Browse Runs", "Job Inspector"]
+    assert _tab_labels(demo) == ["Launch Run", "Browse Runs", "Job Inspector", "Compare"]

@@ -1216,6 +1216,12 @@ def build_ui(
                     outputs=[job_dir, job_meta, job_results, events_head, tb_dir, stdout_tail, initial_state, best_state, final_state, state_history, initial_state_json],
                 )
 
+            # ========== TAB 4: Compare (seeds spread, Pareto, paired, warnings) ==========
+            with gr.Tab("Compare"):
+                from trace_bench.ui.compare import build_compare_tab
+
+                build_compare_tab(gr, tab_ctx)
+
             # ========== Extra tabs (register_ui_tab / entry points) ==========
             demo.trace_bench_failed_tabs = _build_extra_tabs(gr, tabs_to_add, tab_ctx)
             demo.trace_bench_extra_tabs = [title for title, _ in tabs_to_add]
