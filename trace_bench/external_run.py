@@ -161,6 +161,7 @@ class ExternalRunWriter:
         tokens: Optional[Dict[str, int]] = None,
         llm: Optional[Dict[str, str]] = None,
         extra: Optional[Dict[str, Any]] = None,
+        evaluation: Optional[Dict[str, Any]] = None,
         job_id: Optional[str] = None,
     ) -> str:
         """Record one job. Returns its job id.
@@ -168,8 +169,11 @@ class ExternalRunWriter:
         ``history`` is an iterable of per-step dicts (``step``, ``score``,
         ``state``, any extra keys such as ``source="human"``); it is written to
         ``state_history.jsonl`` between the initial and final snapshots.
-        ``extra`` is stored in ``job_meta.json`` (e.g. decision-log path,
-        per-metric scores) and never in ``results.csv``.
+        ``extra`` is stored in ``job_meta.json`` (e.g. decision-log path)
+        and never in ``results.csv``. ``evaluation`` follows the runner's
+        ``artifacts/evaluation.json`` schema (``val_initial`` / ``val_final``
+        / ``test`` with ``per_example`` and ``metrics``); when omitted a
+        minimal record with the aggregate scores is written.
         """
         if self._finalized:
             raise RuntimeError("run already finalized")
@@ -205,11 +209,31 @@ class ExternalRunWriter:
             final_state_path=rel(job_art.final_state_yaml), state_history_path=rel(job_art.state_history_jsonl),
             tb_logdir=rel(job_art.tb_dir),
         )
+        if evaluation is None:
+            evaluation = {"val_initial": {"score": score_val_initial}, "val_final": {"score": score_val_final},
+                          "selection": {"rule": "external"}}
+            if score_test is not None:
+                evaluation["test"] = {"score": score_test}
+        else:
+            evaluation = dict(evaluation)
+            evaluation.setdefault("selection", {"rule": "external"})
+            a = (evaluation.get("val_initial") or {}).get("per_example")
+            b = (evaluation.get("val_final") or {}).get("per_example")
+            if isinstance(a, list) and isinstance(b, list) and a and len(a) == len(b):
+                from trace_bench.stats import paired_comparison
+
+                evaluation.setdefault("val_final_vs_initial", paired_comparison(a, b, n_boot=2000, seed=0))
+        atomic_write_text(job_art.artifacts_dir / "evaluation.json", _json_text(evaluation))
         meta = {
             "job_id": job_id, "task_id": task_id, "suite": suite, "trainer_id": trainer_id,
             "seed": int(seed), "params": dict(params or {}), "eval_kwargs": dict(eval_kwargs or {}),
             "status": status, "feedback": feedback, "source": "external", "label": self.label,
             "written_at": _now_iso(), "extra": dict(extra or {}),
+            "evaluation_file": f"jobs/{job_id}/artifacts/evaluation.json",
+            "selection": evaluation.get("selection"),
+            "metrics_val_initial": (evaluation.get("val_initial") or {}).get("metrics"),
+            "metrics_val_final": (evaluation.get("val_final") or {}).get("metrics"),
+            "metrics_test": (evaluation.get("test") or {}).get("metrics"),
         }
         atomic_write_text(job_art.job_meta, _json_text(meta))
         atomic_write_text(job_art.results_json, _json_text(row))

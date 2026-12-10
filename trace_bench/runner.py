@@ -379,6 +379,75 @@ def _select_best_state(initial_state: Dict[str, Any], final_state: Dict[str, Any
     return initial_state or final_state
 
 
+def _choose_best(
+    bundle: Dict[str, Any],
+    initial: Dict[str, Any],
+    final: Dict[str, Any],
+    initial_state: Dict[str, Any],
+    final_state: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Any, Dict[str, Any]]:
+    """Pick initial or final state; returns ``(best_state, score_val, selection)``.
+
+    Without a multi-objective config this is the historical rule (keep the
+    final state unless its scalar validation score is lower). When the bundle
+    carries an ``ObjectiveConfig`` in ``weighted`` or ``pareto`` mode and both
+    evaluations produced per-metric means, the same rule the trainer optimised
+    is used (``opto.trainer.objectives.select_best``; ties keep the final
+    state), so the reported best state matches the stated objective.
+    """
+    si, sf = initial.get("score"), final.get("score")
+    cfg = bundle.get("objective_config")
+    mi, mf = initial.get("metrics"), final.get("metrics")
+    mode = getattr(cfg, "mode", None)
+    fallback_note = ""
+    if mode in ("weighted", "pareto") and isinstance(mi, dict) and isinstance(mf, dict) and mi and mf:
+        try:
+            from opto.trainer.objectives import select_best
+
+            idx = select_best([(dict(mf), "final"), (dict(mi), "initial")], cfg)
+            chosen = "final" if idx == 0 else "initial"
+            return (
+                final_state if chosen == "final" else initial_state,
+                sf if chosen == "final" else si,
+                {"rule": f"objective_config:{mode}", "chosen": chosen,
+                 "metrics_initial": mi, "metrics_final": mf},
+            )
+        except Exception as exc:
+            fallback_note = f"objective selection failed ({type(exc).__name__}: {exc}); scalar rule used"
+    best = _select_best_state(initial_state, final_state, si, sf)
+    if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
+        score_val = max(si, sf)
+    else:
+        score_val = sf if sf is not None else si
+    selection = {"rule": "scalar_max", "chosen": "final" if best is final_state else "initial"}
+    if fallback_note:
+        selection["note"] = fallback_note
+    return best, score_val, selection
+
+
+def _evaluation_record(
+    initial: Dict[str, Any], final: Dict[str, Any], test: Optional[Dict[str, Any]], selection: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Per-example and per-metric evaluation details persisted per job."""
+    keep = ("dataset", "n", "score", "per_example", "metrics", "metrics_error", "per_example_metrics")
+    rec: Dict[str, Any] = {
+        "val_initial": {k: initial.get(k) for k in keep if k in initial},
+        "val_final": {k: final.get(k) for k in keep if k in final},
+        "selection": selection,
+    }
+    if test is not None:
+        rec["test"] = {k: test.get(k) for k in keep if k in test}
+    a, b = initial.get("per_example"), final.get("per_example")
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and a:
+        try:
+            from trace_bench.stats import paired_comparison
+
+            rec["val_final_vs_initial"] = paired_comparison(a, b, n_boot=2000, seed=0)
+        except Exception:
+            pass
+    return rec
+
+
 def _token_scope_note() -> str:
     return "trace_optimization_only"
 
@@ -490,6 +559,9 @@ def _score_dataset_impl(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset
 
     scores: List[float] = []
     feedbacks: List[str] = []
+    want_metrics = _guide_has_score_dict(guide)
+    score_dicts: List[Dict[str, float]] = []
+    metrics_error: Optional[str] = None
     for i in range(n):
         task_input = inputs[i]
         task_info = infos[i]
@@ -503,11 +575,50 @@ def _score_dataset_impl(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset
         except Exception:
             return {"score": score, "feedback": f"{dataset_name}: non_numeric_score[{i}]: {feedback}"}
         feedbacks.append(str(feedback))
+        if want_metrics and metrics_error is None:
+            try:
+                sd = guide.get_score_dict(task_input, response, task_info)
+                score_dicts.append({str(k): float(v) for k, v in dict(sd).items()})
+            except Exception as exc:
+                metrics_error = f"{type(exc).__name__}: {exc}"
 
-    return {
+    out: Dict[str, Any] = {
         "score": sum(scores) / len(scores),
         "feedback": f"{dataset_name}: mean over {len(scores)} examples. " + " | ".join(feedbacks[:3]),
+        "dataset": dataset_name,
+        "n": len(scores),
+        "per_example": scores,
     }
+    if want_metrics:
+        if metrics_error is None and score_dicts:
+            out["metrics"] = _mean_score_dicts(score_dicts)
+            out["per_example_metrics"] = score_dicts
+        else:
+            out["metrics"] = None
+            out["metrics_error"] = metrics_error
+    return out
+
+
+def _guide_has_score_dict(guide: Any) -> bool:
+    """True when the guide reports several metrics (overrides get_score_dict)."""
+    fn = getattr(type(guide), "get_score_dict", None)
+    if fn is None:
+        return False
+    try:
+        from opto.trainer.guide import Guide as _OptoGuide
+    except Exception:
+        return True
+    return fn is not getattr(_OptoGuide, "get_score_dict", None)
+
+
+def _mean_score_dicts(score_dicts: List[Dict[str, float]]) -> Dict[str, float]:
+    keys = sorted({k for sd in score_dicts for k in sd})
+    out: Dict[str, float] = {}
+    for k in keys:
+        vals = [sd[k] for sd in score_dicts if k in sd]
+        if vals:
+            out[k] = sum(vals) / len(vals)
+    return out
 
 
 def _evaluation_dataset(bundle: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
@@ -1086,25 +1197,19 @@ def _subprocess_job_target(
                 if payload["status"] != "failed":
                     payload["feedback"] = final.get("feedback") or payload["feedback"]
 
-                si, sf = payload["score_val_initial"], payload["score_val_final"]
-                if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
-                    payload["score_val"] = max(si, sf)
-                else:
-                    payload["score_val"] = sf if sf is not None else si
-
                 payload["final_state"] = _snapshot_model_state(bundle["param"])
-                payload["best_state"] = _select_best_state(
-                    payload["initial_state"],
-                    payload["final_state"],
-                    payload["score_val_initial"],
-                    payload["score_val_final"],
+                payload["best_state"], payload["score_val"], selection = _choose_best(
+                    bundle, initial, final, payload["initial_state"], payload["final_state"],
                 )
 
                 test_ds = bundle.get("test_dataset")
+                test_eval = None
                 if isinstance(test_ds, dict) and test_ds.get("inputs"):
                     # Evaluate on test using the best-val candidate state.
                     _apply_model_state(bundle["param"], payload["best_state"])
-                    payload["score_test"] = _score_dataset(bundle, test_ds, "test_dataset").get("score")
+                    test_eval = _score_dataset(bundle, test_ds, "test_dataset")
+                    payload["score_test"] = test_eval.get("score")
+                payload["evaluation"] = _evaluation_record(initial, final, test_eval, selection)
 
                 payload.update(_extract_token_usage(payload["resolved_optimizer_kwargs"]))
 
@@ -1637,6 +1742,14 @@ class BenchRunner:
             "state_files": state_paths,
             "tb_logdir": tb_rel,
         }
+        evaluation = payload.get("evaluation")
+        if isinstance(evaluation, dict):
+            write_json(job_artifacts.artifacts_dir / "evaluation.json", evaluation)
+            job_meta["evaluation_file"] = (Path("jobs") / job.job_id / "artifacts" / "evaluation.json").as_posix()
+            job_meta["selection"] = evaluation.get("selection")
+            job_meta["metrics_val_initial"] = (evaluation.get("val_initial") or {}).get("metrics")
+            job_meta["metrics_val_final"] = (evaluation.get("val_final") or {}).get("metrics")
+            job_meta["metrics_test"] = (evaluation.get("test") or {}).get("metrics")
         write_job_meta(job_artifacts.job_meta, job_meta)
         initial_state = payload.get("initial_state") or {}
         final_state = payload.get("final_state") or {}
@@ -1719,6 +1832,7 @@ class BenchRunner:
         resolved_optimizer_kwargs: Dict[str, Any] = runtime["resolved_optimizer_kwargs"]
         resolved_guide_kwargs = runtime["resolved_guide_kwargs"]
         resolved_logger_kwargs = runtime["resolved_logger_kwargs"]
+        evaluation: Optional[Dict[str, Any]] = None
 
         if bundle is not None and status == "ok":
             runtime = _resolve_runtime_from_bundle(bundle, job.trainer, job.params)
@@ -1783,25 +1897,19 @@ class BenchRunner:
                 if status != "failed":
                     feedback = final.get("feedback") or feedback
 
-                si, sf = score_val_initial, score_val_final
-                if isinstance(si, (int, float)) and isinstance(sf, (int, float)):
-                    score_val = max(si, sf)
-                else:
-                    score_val = sf if sf is not None else si
-
                 final_state = _snapshot_model_state(bundle["param"])
-                best_state = _select_best_state(
-                    initial_state,
-                    final_state,
-                    score_val_initial,
-                    score_val_final,
+                best_state, score_val, selection = _choose_best(
+                    bundle, initial, final, initial_state, final_state,
                 )
 
                 test_ds = bundle.get("test_dataset")
+                test_eval = None
                 if isinstance(test_ds, dict) and test_ds.get("inputs"):
                     # Evaluate on test using the best-val candidate state.
                     _apply_model_state(bundle["param"], best_state)
-                    score_test = _score_dataset(bundle, test_ds, "test_dataset").get("score")
+                    test_eval = _score_dataset(bundle, test_ds, "test_dataset")
+                    score_test = test_eval.get("score")
+                evaluation = _evaluation_record(initial, final, test_eval, selection)
 
                 usage = _extract_token_usage(resolved_optimizer_kwargs)
                 prompt_tokens = usage["prompt_tokens"]
@@ -1829,6 +1937,7 @@ class BenchRunner:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
+            "evaluation": evaluation,
         }
 
     # ------------------------------------------------------------------
