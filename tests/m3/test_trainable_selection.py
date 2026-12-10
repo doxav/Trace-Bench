@@ -135,3 +135,18 @@ def test_opto_optimizer_ignores_frozen_parameters():
     b.trainable = False
     opt.update({a: 10.0, b: 20.0})
     assert a.data == 10.0 and b.data == 2.0
+
+
+def test_runner_settings_make_distinct_jobs():
+    """Variants differing only in runner-applied settings (targets, feedback template, replayed human
+    feedback) are distinct jobs; configs without them keep their job ids."""
+    from trace_bench.matrix import expand_matrix
+
+    base = {"ps_steps": 1}
+    variants = [base, {**base, "trainable_params": ["a"]}, {**base, "frozen_params": ["a"]},
+                {**base, "feedback_template": "raw"}, {**base, "human_feedback": {"replay": "x.jsonl"}}]
+    cfg = RunConfig.from_dict({"mode": "stub", "seeds": [1], "tasks": [{"id": "internal:numeric_param"}],
+                               "trainers": [{"id": "PrioritySearch", "params_variants": variants}]})
+    jobs = expand_matrix(cfg)
+    assert len({j.job_id for j in jobs}) == len(variants)
+    assert "job_settings" not in jobs[0].resolved_kwargs

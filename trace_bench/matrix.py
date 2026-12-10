@@ -45,8 +45,12 @@ def task_suite(task_id: str) -> str:
     return "llm4ad"
 
 
+# Params applied by the runner, not passed to trainers: they still define the job.
+JOB_SETTINGS = ("trainable_params", "frozen_params", "feedback_template", "human_feedback")
+
+
 def resolve_job_kwargs(task: TaskConfig, trainer: TrainerConfig, params: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+    out = {
         "trainer_kwargs": resolve_trainer_kwargs(params, trainer.id),
         "optimizer": trainer.optimizer,
         "optimizer_kwargs": dict(trainer.optimizer_kwargs or {}),
@@ -56,6 +60,11 @@ def resolve_job_kwargs(task: TaskConfig, trainer: TrainerConfig, params: Dict[st
         "logger_kwargs": dict(trainer.logger_kwargs or {}),
         "eval_kwargs": dict(task.eval_kwargs or {}),
     }
+    # Only when present, so the job ids of configs without them do not change.
+    settings = {k: params[k] for k in JOB_SETTINGS if k in (params or {})}
+    if settings:
+        out["job_settings"] = settings
+    return out
 
 
 @dataclass
