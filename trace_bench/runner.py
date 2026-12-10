@@ -48,6 +48,8 @@ from trace_bench.registry import (
 )
 from trace_bench.resolve import merge_kwargs, resolve_trainer_kwargs
 from trace_bench.results import (
+    AGGREGATE_COLUMNS,
+    aggregate_results,
     RESULT_COLUMNS,
     build_leaderboard_rows,
     build_results_csv_row,
@@ -1603,6 +1605,13 @@ class BenchRunner:
                 )
                 writer.writeheader()
                 writer.writerows(leaderboard_rows)
+
+        aggregate_rows = aggregate_results(results)
+        if aggregate_rows:
+            with (self.artifacts.run_dir / "aggregate.csv").open("w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=AGGREGATE_COLUMNS)
+                writer.writeheader()
+                writer.writerows(aggregate_rows)
 
         write_files_index(self.artifacts.files_index_json, _build_files_index(self.artifacts, manifest_jobs))
 

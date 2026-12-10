@@ -138,7 +138,8 @@ def describe(values: Sequence[Any], confidence: float = 0.95) -> Dict[str, Any]:
                            "min": None, "max": None, "ci_low": None, "ci_high": None}
     if n == 0:
         return out
-    m, sd = _mean(xs), _sd(xs)
+    m = _mean(xs)
+    sd = _sd(xs) if n >= 2 else None  # undefined for a single value
     out.update(mean=m, sd=sd, min=min(xs), max=max(xs))
     if n >= 2:
         half = student_t_ppf(0.5 + confidence / 2.0, n - 1) * sd / math.sqrt(n)

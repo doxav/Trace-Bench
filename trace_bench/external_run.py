@@ -44,7 +44,9 @@ from trace_bench.artifacts import (
     write_git_json,
 )
 from trace_bench.results import (
+    AGGREGATE_COLUMNS,
     RESULT_COLUMNS,
+    aggregate_results,
     build_leaderboard_rows,
     build_results_csv_row,
     build_results_row,
@@ -282,6 +284,11 @@ class ExternalRunWriter:
         writer.writeheader()
         writer.writerows(lb)
         atomic_write_text(self.artifacts.leaderboard_csv, buf.getvalue())
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=AGGREGATE_COLUMNS)
+        writer.writeheader()
+        writer.writerows(aggregate_results(self.rows))
+        atomic_write_text(self.run_dir / "aggregate.csv", buf.getvalue())
         manifest = {"run_id": self.run_id, "generated_at": _now_iso(), "jobs": self.manifest_jobs,
                     "tags": self.tags, "source": "external", "label": self.label}
         atomic_write_text(self.artifacts.manifest_json, _json_text(manifest))
