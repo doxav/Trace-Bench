@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 from dataclasses import dataclass
 from datetime import datetime
@@ -432,7 +434,28 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str) -> None:
         pass
 
 
+def _guide_eval_context(guide: Any):
+    """Context in which a guide is used for *evaluation*, not training.
+
+    Guides that behave differently during evaluation (e.g. a human-feedback
+    wrapper that must not ask a human, an LLM judge that caches) expose
+    ``evaluation_context()``; other guides get a no-op context.
+    """
+    fn = getattr(guide, "evaluation_context", None)
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:
+            pass
+    return contextlib.nullcontext()
+
+
 def _score_dataset(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name: str) -> Dict[str, Any]:
+    with _guide_eval_context(bundle["guide"]):
+        return _score_dataset_impl(bundle, dataset, dataset_name)
+
+
+def _score_dataset_impl(bundle: Dict[str, Any], dataset: Dict[str, Any], dataset_name: str) -> Dict[str, Any]:
     guide = bundle["guide"]
     inputs = dataset.get("inputs") or []
     infos = dataset.get("infos") or dataset.get("info") or []
