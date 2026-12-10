@@ -98,3 +98,18 @@ def test_pareto_front_edge_cases():
     assert pareto_front([], ["a"]) == []
     with pytest.raises(ValueError):
         pareto_front(pts, [])
+
+
+def test_params_variants_are_aggregated_apart():
+    from trace_bench.results import aggregate_results, variant_label
+
+    auto, human = variant_label({"ps_steps": 2}), variant_label({"ps_steps": 2, "human_feedback": {"replay": "x" * 50}})
+    assert auto == "ps_steps=2" and human.startswith("human_feedback=") and len(human) < 40
+    assert variant_label(None) == "" and variant_label({"b": 1, "a": "z"}) == "a=z;b=1"
+    rows = [{"task_id": "t", "trainer_id": "PS", "resolved_optimizer": "O", "status": "ok", "score_val": v,
+             "variant": var} for v, var in ((0.2, auto), (0.4, auto), (0.9, human))]
+    agg = {r["variant"]: r for r in aggregate_results(rows)}
+    assert agg[auto]["n_jobs"] == 2 and abs(agg[auto]["score_val_mean"] - 0.3) < 1e-9
+    assert agg[human]["score_val_mean"] == 0.9
+    legacy = aggregate_results([{k: v for k, v in r.items() if k != "variant"} for r in rows])
+    assert len(legacy) == 1 and legacy[0]["n_jobs"] == 3  # rows without variant: one group, as before

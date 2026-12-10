@@ -46,6 +46,10 @@ def load_job_rows(run_dir: str | Path) -> List[Dict[str, Any]]:
         row["warnings"] = len(meta.get("warnings") or [])
         sel = meta.get("selection") or {}
         row["selection"] = sel.get("rule", "")
+        if "params" in meta:
+            from trace_bench.results import variant_label
+
+            row["variant"] = variant_label(meta.get("params"))
         out.append(row)
     return out
 

@@ -47,6 +47,7 @@ from trace_bench.results import (
     AGGREGATE_COLUMNS,
     RESULT_COLUMNS,
     aggregate_results,
+    variant_label,
     build_leaderboard_rows,
     build_results_csv_row,
     build_results_row,
@@ -116,6 +117,7 @@ class ExternalRunWriter:
         capture_env: bool = True,
     ) -> None:
         self.run_id = run_id or f"{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        self._job_params: Dict[str, Dict[str, Any]] = {}
         if any(sep in self.run_id for sep in ("/", "\\")) or self.run_id in {"", ".", ".."}:
             raise ValueError(f"invalid run_id {self.run_id!r}")
         self.label = label
@@ -190,6 +192,7 @@ class ExternalRunWriter:
             score_val = _best_of(score_val_initial, score_val_final)
         if best_state is None:
             best_state = final_state if score_val == score_val_final else initial_state
+        self._job_params[job_id] = dict(params or {})
         tokens = dict(tokens or {})
         llm = dict(llm or {})
         suite = task_id.split(":", 1)[0] if ":" in task_id else "external"
@@ -287,7 +290,8 @@ class ExternalRunWriter:
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=AGGREGATE_COLUMNS)
         writer.writeheader()
-        writer.writerows(aggregate_results(self.rows))
+        variants = {r["job_id"]: variant_label(self._job_params.get(r["job_id"])) for r in self.rows}
+        writer.writerows(aggregate_results([{**r, "variant": variants[r["job_id"]]} for r in self.rows]))
         atomic_write_text(self.run_dir / "aggregate.csv", buf.getvalue())
         manifest = {"run_id": self.run_id, "generated_at": _now_iso(), "jobs": self.manifest_jobs,
                     "tags": self.tags, "source": "external", "label": self.label}

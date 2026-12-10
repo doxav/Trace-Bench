@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import json
 
 from trace_bench.artifacts import sanitize_for_json
@@ -222,16 +222,34 @@ def _num(v: Any) -> Any:
 
 
 AGGREGATE_COLUMNS = [
-    "task_id", "trainer_id", "resolved_optimizer", "n_jobs", "n_ok", "n_not_ok", "statuses",
+    "task_id", "trainer_id", "resolved_optimizer", "variant", "n_jobs", "n_ok", "n_not_ok", "statuses",
     "score_val_mean", "score_val_sd", "score_val_ci_low", "score_val_ci_high", "score_val_min", "score_val_max",
     "score_test_mean", "score_test_sd", "score_test_ci_low", "score_test_ci_high", "n_test",
     "gain_mean", "gain_sd", "time_seconds_mean", "total_tokens_sum",
 ]
 
 
+def variant_label(params: Optional[Dict[str, Any]]) -> str:
+    """Short, stable label of a job's params: what tells variants of one trainer apart.
+
+    ``{"ps_steps": 2, "human_feedback": {...}}`` -> ``"human_feedback=1f3a9c2e;ps_steps=2"``
+    (long values are replaced by a short hash).
+    """
+    import hashlib
+
+    parts = []
+    for key in sorted(params or {}):
+        value = params[key]
+        text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+        if len(text) > 32:
+            text = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        parts.append(f"{key}={text}")
+    return ";".join(parts)
+
+
 def aggregate_results(
     rows: List[Dict[str, Any]],
-    group_by: tuple = ("task_id", "trainer_id", "resolved_optimizer"),
+    group_by: tuple = ("task_id", "trainer_id", "resolved_optimizer", "variant"),
 ) -> List[Dict[str, Any]]:
     """Mean / SD / 95% CI over seeds, per group, from ``ok`` jobs only.
 
@@ -241,7 +259,9 @@ def aggregate_results(
     ``budget_exceeded``, ``timeout``, ...) are counted per status but never
     enter the quality means; their tokens still count in ``total_tokens_sum``.
     ``gain`` is ``score_val_final - score_val_initial`` per job. Accepts rows
-    read back from ``results.csv`` (numbers as strings).
+    read back from ``results.csv`` (numbers as strings). ``variant`` (see
+    :func:`variant_label`) keeps params variants of one trainer apart; rows
+    without it form one group per trainer, as before.
     """
     from trace_bench.stats import describe
 
@@ -320,6 +340,7 @@ def pareto_front(
 
 __all__ = [
     "AGGREGATE_COLUMNS",
+    "variant_label",
     "RESULT_COLUMNS",
     "aggregate_results",
     "build_results_row",
