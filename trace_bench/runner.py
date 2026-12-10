@@ -316,33 +316,58 @@ def _snapshot_model_state(model: Any) -> Dict[str, Any]:
     return {"kind": type(model).__name__, "repr": str(model)}
 
 
-def _apply_model_state(model: Any, state: Dict[str, Any]) -> None:
+def _set_param_value(param: Any, value: Any) -> bool:
+    """Set a parameter's value; True on success.
+
+    Trace nodes expose ``data`` as a read-only property (no setter in any
+    OpenTrace release), so ``node.data = v`` raises and used to be swallowed:
+    the best state was silently never restored. Use the node's own ``_set``
+    (what optimisers use), then ``_data``, then a plain ``data`` attribute.
+    """
+    setter = getattr(param, "_set", None)
+    if callable(setter):
+        try:
+            setter(value)
+            return True
+        except Exception:
+            pass
+    if hasattr(param, "_data"):
+        try:
+            param._data = value
+            return True
+        except Exception:
+            pass
+    try:
+        param.data = value
+        return True
+    except Exception:
+        return False
+
+
+def _apply_model_state(model: Any, state: Dict[str, Any]) -> int:
     """Restore a model to a previously snapshotted state in-place.
 
     Works for Trace ``ParameterNode`` and models with a ``parameters()``
     method.  For DSPy agents the snapshot stores ``value=None`` so this
     becomes a safe no-op (DSPy compile already selects the best candidate).
+    Returns the number of parameters restored.
     """
+    restored = 0
     if isinstance(model, ParameterNode):
         value = (state.get("parameter") or {}).get("value")
         if value is not None:
-            try:
-                model.data = value
-            except Exception:
-                pass
+            restored += int(_set_param_value(model, value))
     elif hasattr(model, "parameters"):
         try:
             params = list(model.parameters())
         except Exception:
-            return
+            return 0
         for entry in state.get("parameters") or []:
             idx = entry.get("index")
             value = entry.get("value")
             if idx is not None and value is not None and idx < len(params):
-                try:
-                    params[idx].data = value
-                except Exception:
-                    pass
+                restored += int(_set_param_value(params[idx], value))
+    return restored
 
 
 def _select_best_state(initial_state: Dict[str, Any], final_state: Dict[str, Any], score_initial: Any, score_final: Any) -> Dict[str, Any]:
