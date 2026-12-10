@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 
-_FILTERED_KWARGS = {"eval_kwargs", "optimizer_kwargs"}
+# trainable_params / frozen_params are applied by the runner to the model
+# (see runner._select_trainables) and never reach a trainer.
+_FILTERED_KWARGS = {"eval_kwargs", "optimizer_kwargs", "trainable_params", "frozen_params"}
 _GEPA_TRAINERS = {"GEPA-Base", "GEPA-UCB", "GEPA-Beam"}
 
 

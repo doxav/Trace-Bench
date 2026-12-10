@@ -899,6 +899,64 @@ def _train_bundle(
         }
 
 
+def _select_trainables(
+    model: Any,
+    include: Optional[List[str]] = None,
+    exclude: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Freeze every trainable parameter not selected; returns what was chosen.
+
+    Names match a node's full name (``meta_instructions:0``) or its base
+    (``meta_instructions``; node names carry a global counter). ``include``
+    keeps only the matching parameters trainable; ``exclude`` freezes the
+    matching ones. Unknown names, or a selection leaving nothing trainable,
+    raise ``ValueError`` so a typo cannot silently run the full search.
+    Parameters that were already frozen stay frozen.
+    """
+    include = [str(x) for x in (include or [])]
+    exclude = [str(x) for x in (exclude or [])]
+    if not include and not exclude:
+        return {}
+    if isinstance(model, ParameterNode):
+        params = [model]
+    elif hasattr(model, "parameters") and callable(model.parameters):
+        params = list(model.parameters())
+    else:
+        raise ValueError(f"trainable_params/frozen_params not supported for {type(model).__name__}")
+    trainable = [p for p in params if getattr(p, "trainable", False)]
+    names = {id(p): str(getattr(p, "name", "") or "") for p in trainable}
+
+    def match(p: Any, wanted: List[str]) -> bool:
+        n = names[id(p)]
+        return n in wanted or n.split(":", 1)[0] in wanted
+
+    for label, wanted in (("trainable_params", include), ("frozen_params", exclude)):
+        unknown = [w for w in wanted if not any(names[id(p)] == w or names[id(p)].split(":", 1)[0] == w for p in trainable)]
+        if unknown:
+            raise ValueError(f"{label}: unknown parameter(s) {unknown}; trainable: {sorted(names.values())}")
+    keep = [p for p in trainable if (not include or match(p, include)) and not match(p, exclude)]
+    if not keep:
+        raise ValueError("trainable_params/frozen_params leave no trainable parameter")
+    # Identity, not ``in``: Trace nodes overload ``==`` (two nodes holding 0.0
+    # compare equal), so list membership would freeze nothing.
+    keep_ids = {id(p) for p in keep}
+    for p in trainable:
+        if id(p) not in keep_ids:
+            p.trainable = False
+    return {
+        "trainable": sorted(names[id(p)] for p in keep),
+        "frozen": sorted(names[id(p)] for p in trainable if id(p) not in keep_ids),
+    }
+
+
+def _apply_trainable_selection(bundle: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
+    return _select_trainables(
+        bundle["param"],
+        include=(params or {}).get("trainable_params"),
+        exclude=(params or {}).get("frozen_params"),
+    )
+
+
 def _has_trainables(model: Any) -> bool:
     if isinstance(model, ParameterNode):
         return bool(getattr(model, "trainable", True))
@@ -1202,7 +1260,15 @@ def _subprocess_job_target(
                 }
             )
 
-            if not _has_trainables(bundle["param"]):
+            try:
+                payload["trainable_selection"] = _apply_trainable_selection(bundle, params)
+                selection_error = None
+            except ValueError as exc:
+                selection_error = str(exc)
+            if selection_error:
+                payload["status"] = "failed"
+                payload["feedback"] = f"trainable_selection_error: {selection_error}"
+            elif not _has_trainables(bundle["param"]):
                 payload["status"] = "failed"
                 payload["feedback"] = "no_trainable_parameters"
             else:
@@ -1794,6 +1860,8 @@ class BenchRunner:
             "state_files": state_paths,
             "tb_logdir": tb_rel,
         }
+        if payload.get("trainable_selection"):
+            job_meta["trainable_selection"] = payload["trainable_selection"]
         try:
             job_meta["trainer_resolution"] = _trainer_resolution(job.trainer_id)
         except Exception as exc:
@@ -1898,6 +1966,7 @@ class BenchRunner:
         resolved_guide_kwargs = runtime["resolved_guide_kwargs"]
         resolved_logger_kwargs = runtime["resolved_logger_kwargs"]
         evaluation: Optional[Dict[str, Any]] = None
+        trainable_selection: Dict[str, Any] = {}
 
         if bundle is not None and status == "ok":
             runtime = _resolve_runtime_from_bundle(bundle, job.trainer, job.params)
@@ -1926,7 +1995,15 @@ class BenchRunner:
             resolved_optimizer_kwargs = runtime["resolved_optimizer_kwargs"]
             resolved_guide_kwargs = runtime["resolved_guide_kwargs"]
             resolved_logger_kwargs = runtime["resolved_logger_kwargs"]
-            if not _has_trainables(bundle["param"]):
+            try:
+                trainable_selection = _apply_trainable_selection(bundle, job.params)
+                selection_error = None
+            except ValueError as exc:
+                selection_error = str(exc)
+            if selection_error:
+                status = "failed"
+                feedback = f"trainable_selection_error: {selection_error}"
+            elif not _has_trainables(bundle["param"]):
                 status = "failed"
                 feedback = "no_trainable_parameters"
             else:
@@ -2004,6 +2081,7 @@ class BenchRunner:
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
             "evaluation": evaluation,
+            "trainable_selection": trainable_selection,
         }
 
     # ------------------------------------------------------------------
