@@ -151,7 +151,9 @@ def test_replayed_observations_and_objective_modes():
     _corpus_or_skip()
     b = build_trace_problem(replay_observations=True, objective_mode="pareto")
     assert len(b["param"].replay) == 12 and b["objective_config"].mode == "pareto"
-    assert "objective_config" not in build_trace_problem()
+    plain = build_trace_problem()
+    assert "objective_config" not in plain and plain["test_dataset"]["inputs"] == []  # test sealed by default
+    assert len(build_trace_problem(include_test=True)["test_dataset"]["inputs"]) == 6
 
 
 def test_benchrunner_stub_run(tmp_path):

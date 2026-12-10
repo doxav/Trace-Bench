@@ -35,6 +35,8 @@ def test_replay_in_order_and_by_case():
     assert by_case(_decision(info_id="b")) is None  # each answer is used once
     assert by_case(_decision(info_id="a")) == "answer for a" and by_case.remaining == 1
     assert by_case(_decision(info_id="zzz")) is None and by_case(_decision()) is None
+    annotations = ReplayResponder(_records(), match="payload.info.id", reuse=True)
+    assert [annotations(_decision(info_id="b")) for _ in range(3)] == ["answer for b"] * 3
 
 
 def test_choose_candidate_policies():

@@ -14,7 +14,9 @@ eval_kwargs:
 * ``objective_mode``: ``scalar`` (default), ``weighted`` or ``pareto`` over
   the guide's metrics (``objective_weights``, ``objective_minimize``);
 * ``replay_observations``: record the specialists' observations once and
-  replay them (writer-focused search, as the assignment recommends).
+  replay them (writer-focused search, as the assignment recommends);
+* ``include_test``: the test split is sealed (empty) by default; open it
+  once, after the configuration is frozen.
 
 In ``mode: stub`` the runner uses the task's own offline stand-ins
 (``stub_llm``, ``stub_optimizer_llm``, ``stub_proposer``), so optimisation
@@ -96,6 +98,7 @@ def build_trace_problem(
     objective_weights: Optional[Dict[str, float]] = None,
     objective_minimize: Optional[List[str]] = None,
     replay_observations: bool = False,
+    include_test: bool = False,
     **_ignored: Any,
 ) -> Dict[str, Any]:
     corpus = load_corpus(data_dir)
@@ -117,7 +120,7 @@ def build_trace_problem(
         "guide": NoteGuide(corpus),
         "train_dataset": _dataset(train),
         "validate_dataset": _dataset(val),
-        "test_dataset": _dataset(test),
+        "test_dataset": _dataset(test if include_test else []),
         "optimizer_kwargs": {"objective": OBJECTIVE, "memory_size": 5},
         "metadata": {"benchmark": "internal", "entry": "ResearchTeam", "corpus_commit": "ecdac90",
                      "metrics": list(METRICS)},

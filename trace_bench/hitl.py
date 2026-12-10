@@ -507,12 +507,16 @@ class ReplayResponder:
     (any dotted path into the decision) returns the first unused answer
     recorded for the same value, e.g. the same case; requests with no
     recorded answer get ``None``, which keeps the machine feedback.
+    ``reuse=True`` (with ``match``) treats answers as annotations of their
+    case: given again each time the case comes back.
     """
 
-    def __init__(self, records: Sequence[Dict[str, Any]], kind: str = "feedback", match: Optional[str] = None) -> None:
+    def __init__(self, records: Sequence[Dict[str, Any]], kind: str = "feedback", match: Optional[str] = None,
+                 reuse: bool = False) -> None:
         self.records = [r for r in records if r.get("kind") == kind and r.get("status") == "answered"
                         and r.get("final") not in (None, "")]
         self.match = match
+        self.reuse = reuse
         self._used: set = set()
         self._lock = threading.Lock()
 
@@ -525,7 +529,8 @@ class ReplayResponder:
                     continue
                 if self.match and (key is None or _dig(rec, self.match) != key):
                     continue
-                self._used.add(i)
+                if not self.reuse:
+                    self._used.add(i)
                 return rec["final"]
         return None
 

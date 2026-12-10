@@ -971,7 +971,7 @@ def _apply_guide_wrappers(bundle: Dict[str, Any], params: Dict[str, Any], job_di
     * ``feedback_template``: a preset name or a template string, rendered by
       :class:`trace_bench.feedback.FeedbackTemplateGuide` (score untouched);
     * ``human_feedback``: ``{policy, k, patience, threshold, merge, replay,
-      match}``. Human feedback is replayed from a recorded decision log
+      match, reuse}``. Human feedback is replayed from a recorded decision log
       (``replay``: JSONL path), so a human-assisted session can be re-run
       over seeds and trainers like any automatic job. Requests and answers
       are logged in ``<job>/artifacts/decisions.jsonl``.
@@ -993,14 +993,15 @@ def _apply_guide_wrappers(bundle: Dict[str, Any], params: Dict[str, Any], job_di
         replay = hf.get("replay")
         if not replay:
             raise ValueError("human_feedback needs 'replay': a decision log (JSONL) to replay")
-        responder = ReplayResponder(DecisionLog.read(replay), kind="feedback", match=hf.get("match"))
+        responder = ReplayResponder(DecisionLog.read(replay), kind="feedback", match=hf.get("match"),
+                                    reuse=bool(hf.get("reuse", False)))
         log_path = (Path(job_dir) / "artifacts" / "decisions.jsonl") if job_dir else None
         gate = HumanGate(responder=responder, log=DecisionLog(log_path))
         bundle["guide"] = HumanFeedbackGuide(bundle["guide"], gate, policy,
                                              calls_per_step=int(hf.get("calls_per_step", 1)),
                                              merge=str(hf.get("merge", "append")))
         applied["human_feedback"] = {"policy": policy.mode, "k": policy.k, "replay": str(replay),
-                                     "match": hf.get("match")}
+                                     "match": hf.get("match"), "reuse": bool(hf.get("reuse", False))}
     return applied
 
 
