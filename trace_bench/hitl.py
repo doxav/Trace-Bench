@@ -44,6 +44,8 @@ __all__ = [
     "DecisionLog",
     "HumanGate",
     "HumanFeedbackGuide",
+    "ReplayResponder",
+    "choose_candidate",
 ]
 
 _FEEDBACK_MODES = ("never", "every_step", "first_k", "on_stagnation", "low_score")
@@ -185,6 +187,14 @@ class Decision:
 class DecisionLog:
     """Append-only JSONL log, safe to share between threads."""
 
+    # Shared, not copied: trainers deep-copy guides and agents (one copy per
+    # candidate or thread), but there is one human, one log and one budget.
+    def __deepcopy__(self, memo: dict):
+        return self
+
+    def __copy__(self):
+        return self
+
     def __init__(self, path: Optional[str | Path] = None) -> None:
         self.path = Path(path) if path else None
         self._lock = threading.Lock()
@@ -242,6 +252,14 @@ class HumanGate:
 
     Several requests may be pending at once (parallel workers).
     """
+
+    # Shared, not copied: trainers deep-copy guides and agents (one copy per
+    # candidate or thread), but there is one human, one log and one budget.
+    def __deepcopy__(self, memo: dict):
+        return self
+
+    def __copy__(self):
+        return self
 
     def __init__(
         self,
@@ -349,6 +367,14 @@ class HumanFeedbackGuide(_GuideBase):  # type: ignore[misc]
     machine feedback unchanged.
     """
 
+    # Shared, not copied: trainers deep-copy guides and agents (one copy per
+    # candidate or thread), but there is one human, one log and one budget.
+    def __deepcopy__(self, memo: dict):
+        return self
+
+    def __copy__(self):
+        return self
+
     def __init__(
         self,
         base: Any,
@@ -453,3 +479,89 @@ class HumanFeedbackGuide(_GuideBase):  # type: ignore[misc]
     def metric(self, task, response, info=None, **kwargs):
         with self.evaluation_context():
             return self.get_feedback(task, response, info, **kwargs)[0]
+
+
+# ---------------------------------------------------------------------------
+# Replay and candidate choice
+# ---------------------------------------------------------------------------
+
+def _dig(obj: Any, path: str) -> Any:
+    for part in path.split("."):
+        if isinstance(obj, dict):
+            obj = obj.get(part)
+        else:
+            obj = getattr(obj, part, None)
+        if obj is None:
+            return None
+    return obj
+
+
+class ReplayResponder:
+    """Answer requests with the answers of a recorded session (a DecisionLog).
+
+    Replaying makes a human-assisted run repeatable: the same human answers
+    can be applied over several seeds or trainers, and compared with the
+    automatic run on equal terms. Only answered records of ``kind`` are used.
+
+    ``match=None`` replays answers in order. ``match="payload.info.id"``
+    (any dotted path into the decision) returns the first unused answer
+    recorded for the same value, e.g. the same case; requests with no
+    recorded answer get ``None``, which keeps the machine feedback.
+    """
+
+    def __init__(self, records: Sequence[Dict[str, Any]], kind: str = "feedback", match: Optional[str] = None) -> None:
+        self.records = [r for r in records if r.get("kind") == kind and r.get("status") == "answered"
+                        and r.get("final") not in (None, "")]
+        self.match = match
+        self._used: set = set()
+        self._lock = threading.Lock()
+
+    def __call__(self, decision: Decision) -> Any:
+        view = {"kind": decision.kind, "step": decision.step, "payload": decision.payload, "meta": decision.meta}
+        key = _dig(view, self.match) if self.match else None
+        with self._lock:
+            for i, rec in enumerate(self.records):
+                if i in self._used:
+                    continue
+                if self.match and (key is None or _dig(rec, self.match) != key):
+                    continue
+                self._used.add(i)
+                return rec["final"]
+        return None
+
+    @property
+    def remaining(self) -> int:
+        return len(self.records) - len(self._used)
+
+
+def choose_candidate(
+    gate: Optional[HumanGate],
+    policy: SelectionPolicy,
+    candidates: Sequence[Any],
+    scores: Sequence[Any],
+    *,
+    step: Optional[int] = None,
+    is_final: bool = False,
+    describe: Callable[[Any], Any] = lambda c: c,
+) -> Tuple[int, Optional[Decision]]:
+    """Index of the candidate to keep, and the decision if a human was asked.
+
+    The automatic choice is the best finite score (first on ties). When the
+    policy fires, the human sees the shortlist (``describe(candidate)`` and its
+    score) with the automatic choice as draft, and answers an index into
+    ``candidates``; an invalid or missing answer keeps the automatic choice.
+    """
+    if len(candidates) != len(scores):
+        raise ValueError("candidates and scores must have the same length")
+    short = policy.shortlist(scores)
+    auto = short[0] if short else 0
+    if gate is None or not policy.should_ask(scores, is_final=is_final):
+        return auto, None
+    payload = {"options": [{"index": i, "score": scores[i], "candidate": describe(candidates[i])} for i in short]}
+    answer, decision = gate.request("selection", payload, default=auto, draft=auto, step=step,
+                                    meta={"policy": policy.mode})
+    try:
+        index = int(answer)
+    except (TypeError, ValueError):
+        return auto, decision
+    return (index if index in short else auto), decision

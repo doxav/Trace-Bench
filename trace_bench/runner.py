@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import csv
 import importlib
+import inspect
 import json
 import logging
 import multiprocessing
@@ -561,7 +562,10 @@ def _stub_bundle(bundle: Dict[str, Any], mode: str) -> None:
         def _dummy_response(*_args, **_kwargs):
             return '{"suggestion": {}}'
 
-        dummy = DummyLLM(_dummy_response)
+        # A task may ship its own offline stand-in (``bundle["stub_llm"]``),
+        # e.g. a rule-based LLM whose answers depend on the trainable prompts,
+        # so that stub runs show optimisation instead of a constant output.
+        dummy = bundle.get("stub_llm") or DummyLLM(_dummy_response)
         param = bundle.get("param")
         if param is not None and hasattr(param, "llm"):
             try:
@@ -734,7 +738,7 @@ def _train_bundle(
             def _dummy_response(*_args, **_kwargs):
                 return '{"suggestion": {}}'
 
-            dummy = DummyLLM(_dummy_response)
+            dummy = bundle.get("stub_optimizer_llm") or DummyLLM(_dummy_response)
             if isinstance(optimizer_kwargs, list):
                 for item in optimizer_kwargs:
                     item.setdefault("llm", dummy)
@@ -779,6 +783,9 @@ def _train_bundle(
     if mode == "stub" and not uses_trace_optimizer:
         if getattr(algo, "FRAMEWORK", None) == "dspy":
             kwargs.setdefault("dspy_lm", "stub")
+        # Task-provided offline proposer for reflective trainers (GEPA / optimize_anything).
+        if bundle.get("stub_proposer") is not None and _accepts_kwarg(getattr(algo, "train", None), "proposer"):
+            kwargs.setdefault("proposer", bundle["stub_proposer"])
 
     # Pass through multi-objective config from bundle if present
     objective_config = bundle.get("objective_config")
@@ -947,6 +954,53 @@ def _select_trainables(
         "trainable": sorted(names[id(p)] for p in keep),
         "frozen": sorted(names[id(p)] for p in trainable if id(p) not in keep_ids),
     }
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return name in sig.parameters or any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _apply_guide_wrappers(bundle: Dict[str, Any], params: Dict[str, Any], job_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Wrap ``bundle["guide"]`` as the job's params ask; returns what was applied.
+
+    * ``feedback_template``: a preset name or a template string, rendered by
+      :class:`trace_bench.feedback.FeedbackTemplateGuide` (score untouched);
+    * ``human_feedback``: ``{policy, k, patience, threshold, merge, replay,
+      match}``. Human feedback is replayed from a recorded decision log
+      (``replay``: JSONL path), so a human-assisted session can be re-run
+      over seeds and trainers like any automatic job. Requests and answers
+      are logged in ``<job>/artifacts/decisions.jsonl``.
+    """
+    applied: Dict[str, Any] = {}
+    template = (params or {}).get("feedback_template")
+    if template:
+        from trace_bench.feedback import FeedbackTemplateGuide
+
+        bundle["guide"] = FeedbackTemplateGuide(bundle["guide"], str(template))
+        applied["feedback_template"] = str(template)
+    hf = (params or {}).get("human_feedback")
+    if hf:
+        from trace_bench.hitl import DecisionLog, FeedbackPolicy, HumanFeedbackGuide, HumanGate, ReplayResponder
+
+        hf = dict(hf) if isinstance(hf, dict) else {"policy": str(hf)}
+        policy = FeedbackPolicy(**{k: hf[k] for k in ("k", "patience", "min_delta", "threshold") if k in hf},
+                                mode=str(hf.get("policy", "first_k")))
+        replay = hf.get("replay")
+        if not replay:
+            raise ValueError("human_feedback needs 'replay': a decision log (JSONL) to replay")
+        responder = ReplayResponder(DecisionLog.read(replay), kind="feedback", match=hf.get("match"))
+        log_path = (Path(job_dir) / "artifacts" / "decisions.jsonl") if job_dir else None
+        gate = HumanGate(responder=responder, log=DecisionLog(log_path))
+        bundle["guide"] = HumanFeedbackGuide(bundle["guide"], gate, policy,
+                                             calls_per_step=int(hf.get("calls_per_step", 1)),
+                                             merge=str(hf.get("merge", "append")))
+        applied["human_feedback"] = {"policy": policy.mode, "k": policy.k, "replay": str(replay),
+                                     "match": hf.get("match")}
+    return applied
 
 
 def _apply_trainable_selection(bundle: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1228,8 +1282,8 @@ def _subprocess_job_target(
                 eval_kwargs["framework"] = trainer_framework
             bundle = load_task_bundle(task_id, tasks_root, eval_kwargs=eval_kwargs)
             # Provide job-scoped paths to context-aware guides.
+            job_dir = Path(stdout_log).parent
             try:
-                job_dir = Path(stdout_log).parent
                 guide_obj = bundle.get("guide")
                 if guide_obj is not None and hasattr(guide_obj, "set_trace_bench_context"):
                     guide_obj.set_trace_bench_context(
@@ -1247,6 +1301,11 @@ def _subprocess_job_target(
                 pass
 
             _stub_bundle(bundle, mode)
+            wrapper_error, guide_wrappers = None, {}
+            try:
+                guide_wrappers = _apply_guide_wrappers(bundle, params, job_dir)
+            except (ValueError, TypeError, OSError) as exc:
+                wrapper_error = f"guide_wrapper_error: {exc}"
             runtime = _resolve_runtime_from_bundle(bundle, trainer_spec, params)
             payload.update(
                 {
@@ -1262,12 +1321,14 @@ def _subprocess_job_target(
 
             try:
                 payload["trainable_selection"] = _apply_trainable_selection(bundle, params)
+                if guide_wrappers:
+                    payload["trainable_selection"] = {**payload["trainable_selection"], "guide_wrappers": guide_wrappers}
                 selection_error = None
             except ValueError as exc:
                 selection_error = str(exc)
-            if selection_error:
+            if selection_error or wrapper_error:
                 payload["status"] = "failed"
-                payload["feedback"] = f"trainable_selection_error: {selection_error}"
+                payload["feedback"] = wrapper_error or f"trainable_selection_error: {selection_error}"
             elif not _has_trainables(bundle["param"]):
                 payload["status"] = "failed"
                 payload["feedback"] = "no_trainable_parameters"
@@ -2000,9 +2061,16 @@ class BenchRunner:
                 selection_error = None
             except ValueError as exc:
                 selection_error = str(exc)
-            if selection_error:
+            wrapper_error = None
+            try:
+                guide_wrappers = _apply_guide_wrappers(bundle, job.params, job_artifacts.job_dir)
+                if guide_wrappers:
+                    trainable_selection = {**trainable_selection, "guide_wrappers": guide_wrappers}
+            except (ValueError, TypeError, OSError) as exc:
+                wrapper_error = f"guide_wrapper_error: {exc}"
+            if selection_error or wrapper_error:
                 status = "failed"
-                feedback = f"trainable_selection_error: {selection_error}"
+                feedback = wrapper_error or f"trainable_selection_error: {selection_error}"
             elif not _has_trainables(bundle["param"]):
                 status = "failed"
                 feedback = "no_trainable_parameters"
