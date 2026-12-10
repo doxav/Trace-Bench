@@ -133,7 +133,8 @@ def setup_tab_builder(
                 targets = gr.CheckboxGroup(
                     choices=[(f"{p['name']} ({p['type']})", p["name"]) for p in params],
                     value=state["targets"], label="1. Targets (trainable parameters)")
-                gr.JSON(value={p["name"]: p["description"] or p["value"] for p in params}, label="Targets: descriptions")
+                gr.Markdown("\n".join(["| target | type | what it is |", "|---|---|---|"] + [
+                    f"| `{p['name']}` | {p['type']} | {(p['description'] or p['value']).replace('|', '/')} |" for p in params]))
                 mode = gr.Radio(["scalar", "weighted", "pareto"], value=state["objective"]["mode"],
                                 label="2. Scoring: selection over metrics")
                 weights = gr.Code(json.dumps(state["objective"]["weights"], indent=1), language="json",
@@ -164,7 +165,8 @@ def setup_tab_builder(
             start = gr.Button("Start session", variant="primary", interactive=on_start is not None)
             export = gr.Button("Show benchmark config")
         status = gr.Markdown()
-        session_json = gr.JSON(value=state, label="Session config")
+        with gr.Accordion("Session config (JSON)", open=False):
+            session_json = gr.JSON(value=state, label="Session config")
         yaml_box = gr.Code(language="yaml", label="Benchmark config (BenchRunner)")
 
         inputs = [targets, mode, weights, minimize, template, fb_mode, fb_k, sel_mode, sel_top, sel_margin,
@@ -193,8 +195,13 @@ def setup_tab_builder(
         def _export(*vals):
             import yaml
 
+            class _Plain(yaml.SafeDumper):  # no &id001 anchors in the shown config
+                def ignore_aliases(self, data: Any) -> bool:
+                    return True
+
             s = collect(*vals)
-            return s, yaml.safe_dump(bench_config(s, replay=replay), sort_keys=False)
+            cfg = bench_config(s, replay=replay, runs_dir=getattr(ctx, "runs_dir", None) or "runs")
+            return s, yaml.dump(cfg, Dumper=_Plain, sort_keys=False, width=100)
 
         export.click(_export, inputs=inputs, outputs=[session_json, yaml_box])
 

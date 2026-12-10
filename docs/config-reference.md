@@ -102,6 +102,29 @@ fields:
 Global `trainer_kwargs` and LLM4AD-specific knobs (`ps_steps`, `ps_batches`,
 `gepa_iters`, etc.) are merged into every variant as defaults.
 
+Some keys of a variant are applied by the runner and never passed to the
+trainer. They are part of the job's identity (distinct job ids) and of its
+`variant` label in `aggregate.csv`:
+
+| Key | Effect |
+|-----|--------|
+| `trainable_params` / `frozen_params` | Names of the parameters the trainer may change / must keep (node names with or without the `:N` counter). |
+| `feedback_template` | A preset (`raw`, `score_first`, `contrastive`) or a template string the guide's feedback is rendered through; the score is untouched. |
+| `human_feedback` | Replays a recorded human: `{policy, k, replay: <decisions.jsonl>, match: payload.info.id, reuse: true}`. Requests and answers are logged in `jobs/<id>/artifacts/decisions.jsonl`. |
+
+```yaml
+trainers:
+  - id: PrioritySearch
+    params_variants:
+      - {ps_steps: 4, trainable_params: [writer_prompt]}                  # automatic
+      - {ps_steps: 4, human_feedback: {policy: every_step, replay: runs/hitl/human_decisions.jsonl,
+                                       match: payload.info.id, reuse: true}}   # replayed human
+```
+
+A task may also provide offline stand-ins used in `mode: stub` instead of the
+generic dummy LLM: `bundle["stub_llm"]` (agent), `bundle["stub_optimizer_llm"]`
+(Trace optimisers) and `bundle["stub_proposer"]` (GEPA / `optimize_anything`).
+
 ### LLM Block Behavior
 
 The `llm` block is consumed by the runner (it sets `OPENAI_API_KEY`, `OPENAI_API_BASE`,
