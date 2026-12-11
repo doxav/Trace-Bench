@@ -478,11 +478,35 @@ def _default_params_for_trainer(trainer_id: str) -> Dict[str, Any]:
     return {}
 
 
-def _compose_editor_config(mode: str, selected_tasks: List[str], selected_trainers: List[str], provider: str, api_base: str, model_name: str, verbose: bool) -> str:
+def _architecture_names() -> List[str]:
+    from trace_bench.architectures import architecture_names
+
+    return architecture_names()
+
+
+def _architecture_table(selected_tasks: List[str]) -> str:
+    """Which generic architectures apply to the selected tasks, and why not (trace_bench.architectures)."""
+    if not selected_tasks:
+        return "Select tasks first."
+    import trace_bench.architectures as arch
+
+    root = _default_tasks_root()
+    return arch.applicability_markdown({t: arch.task_applicability(t, root) for t in selected_tasks})
+
+
+def _compose_editor_config(mode: str, selected_tasks: List[str], selected_trainers: List[str], provider: str, api_base: str, model_name: str, verbose: bool, architectures: Optional[List[str]] = None) -> str:
     if not selected_tasks:
         return "# Select at least one task first."
     if not selected_trainers:
         return "# Select at least one trainer first."
+    header, tasks = "", [{"id": t} for t in selected_tasks]
+    if architectures and list(architectures) != ["native"]:
+        import trace_bench.architectures as arch
+
+        root = _default_tasks_root()
+        tasks, skipped = arch.expand_task_entries(selected_tasks, architectures,
+                                                  lambda t: arch.task_applicability(t, root))
+        header = "".join(f"# not applicable: {t} / {a}: {why}\n" for t, a, why in skipped)
     base, _key, default_model = _provider_defaults(provider, api_base, model_name)
     model = (model_name or "").strip() or default_model
     payload = {
@@ -498,7 +522,7 @@ def _compose_editor_config(mode: str, selected_tasks: List[str], selected_traine
         },
         "tags": ["ui-generated"],
         "trainer_kwargs": {"verbose": bool(verbose)},
-        "tasks": [{"id": t} for t in selected_tasks],
+        "tasks": tasks,
         "trainers": [
             {"id": tid, "params_variants": [_default_params_for_trainer(tid)]}
             for tid in selected_trainers
@@ -507,9 +531,9 @@ def _compose_editor_config(mode: str, selected_tasks: List[str], selected_traine
     try:
         import yaml
 
-        return yaml.safe_dump(payload, sort_keys=False)
+        return header + yaml.safe_dump(payload, sort_keys=False)
     except Exception:
-        return json.dumps(payload, indent=2)
+        return header + json.dumps(payload, indent=2)
 
 
 def _apply_llm_env(provider: str, api_base: str, api_key: str, model_name: str) -> None:
@@ -957,6 +981,10 @@ def build_ui(
                         selected_trainers = gr.CheckboxGroup(choices=[], show_label=False, elem_id="tb-methods")
                         gr.Markdown("#### Tasks", elem_classes=["tb-tasks-heading"])
                         selected_tasks = gr.CheckboxGroup(choices=[], show_label=False, elem_id="tb-tasks")
+                        architectures = gr.CheckboxGroup(choices=_architecture_names(), value=["native"],
+                                                         label="Architectures")
+                        check_arch_btn = gr.Button("Check applicability", variant="secondary")
+                        arch_table = gr.Markdown()
                         discovery_output = gr.Textbox(label="Discovery results", lines=6, interactive=False)
 
                         with gr.Row():
@@ -1035,9 +1063,11 @@ def build_ui(
                 )
                 build_editor_btn.click(
                     _compose_editor_config,
-                    inputs=[mode, selected_tasks, selected_trainers, provider, api_base, model_name, verbose_trainer],
+                    inputs=[mode, selected_tasks, selected_trainers, provider, api_base, model_name, verbose_trainer,
+                            architectures],
                     outputs=[config_editor],
                 )
+                check_arch_btn.click(_architecture_table, inputs=[selected_tasks], outputs=[arch_table])
                 refresh_configs_btn.click(_refresh_configs, inputs=[configs_dir_box], outputs=[config_picker])
                 config_picker.change(_load_config_to_editor, inputs=[config_picker], outputs=[config_editor])
                 config_upload.change(_load_uploaded_config_to_editor, inputs=[config_upload], outputs=[config_editor])

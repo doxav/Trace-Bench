@@ -135,6 +135,7 @@ The dict returned by `build_trace_problem()` must contain:
 | `train_dataset` | yes | Dict with `inputs` and `infos` lists |
 | `optimizer_kwargs` | yes | Dict with at least `objective` |
 | `metadata` | yes | Dict with `benchmark` and `entry` |
+| `task_contract` | no | How generic architectures use this task, or why they cannot ([Generic architectures](architectures.md)) |
 | `guide_kwargs` | no | Extra guide configuration |
 | `logger_kwargs` | no | Extra logger configuration |
 

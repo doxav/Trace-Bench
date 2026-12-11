@@ -24,6 +24,8 @@ extras_require: dict = {
         "langchain-openai>=0.3.10,<0.4", "TexSoup", "bibtexparser<2",
     ],
     "hf-embeddings": ["sentence-transformers>=3,<6", "transformers<5", "einops"],
+    # Generic architectures (trace_bench/architectures/): the LangGraph pattern.
+    "architectures": ["langgraph>=0.2"],
 
     # External trainers (trace_bench/trainers/)
     # "skeleton": ["skeleton-lib>=x.y"],  # template — replace with real packages

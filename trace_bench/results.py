@@ -229,17 +229,21 @@ AGGREGATE_COLUMNS = [
 ]
 
 
-def variant_label(params: Optional[Dict[str, Any]]) -> str:
-    """Short, stable label of a job's params: what tells variants of one trainer apart.
+def variant_label(params: Optional[Dict[str, Any]], eval_kwargs: Optional[Dict[str, Any]] = None) -> str:
+    """Short, stable label of what tells two jobs of one task id and trainer apart.
 
     ``{"ps_steps": 2, "human_feedback": {...}}`` -> ``"human_feedback=1f3a9c2e;ps_steps=2"``
-    (long values are replaced by a short hash).
+    (long values are replaced by a short hash). The task's ``eval_kwargs`` (e.g.
+    ``architecture``, ``objective_mode``) are included as ``task.<key>``, except
+    ``framework``, which the runner derives from the trainer.
     """
     import hashlib
 
+    merged = dict(params or {})
+    merged.update({f"task.{k}": v for k, v in (eval_kwargs or {}).items() if k != "framework"})
     parts = []
-    for key in sorted(params or {}):
-        value = params[key]
+    for key in sorted(merged):
+        value = merged[key]
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
         if len(text) > 32:
             text = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]

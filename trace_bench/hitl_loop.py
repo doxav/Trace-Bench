@@ -160,16 +160,20 @@ def run_session(
     """Run :func:`optimize_with_human` on a task bundle from a session config.
 
     ``session`` is the dict written by the 'Optimisation setup' tab
-    (``trace_bench.ui.setup_tab``): targets, objective, feedback template,
-    human feedback and selection policies, steps, candidates, batch size.
+    (``trace_bench.ui.setup_tab``): architecture, targets, objective, feedback
+    template, human feedback and selection policies, steps, candidates, batch size.
     The default optimiser is OptoPrimeV2 on the selected targets.
     """
+    from trace_bench.architectures import apply_architecture
     from trace_bench.feedback import FeedbackTemplateGuide
     from trace_bench.runner import _select_trainables
 
+    bundle = apply_architecture(bundle, session.get("architecture") or (session.get("architectures") or [None])[0])
     model, guide = bundle["param"], bundle["guide"]
-    if session.get("targets"):
-        _select_trainables(model, include=list(session["targets"]))
+    names = {str(getattr(p, "name", "")).split(":", 1)[0] for p in model.parameters()}
+    targets = [t for t in session.get("targets") or [] if t in names]  # native target names do not apply to others
+    if targets:
+        _select_trainables(model, include=targets)
     template = session.get("feedback_template") or "raw"
     if template != "raw":
         guide = FeedbackTemplateGuide(guide, template)

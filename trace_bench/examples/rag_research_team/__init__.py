@@ -80,6 +80,19 @@ def stub_proposer(candidate: Any, *args: Any, **kwargs: Any) -> Any:
 DEFAULT_WEIGHTS = {"supported_coverage": 1.0, "citation_validity": 0.5, "words": 0.002}
 
 
+def task_contract(corpus: Any):
+    """Generic architectures write the note from the specialists' searches, used as tools."""
+    from trace_bench.architectures import TaskContract
+
+    def search(kind: str):
+        return lambda query: "\n".join(f"{o['cite']} {' '.join(o['text'].split())[:400]}"
+                                        for o in corpus.search(kind, query, 2))
+
+    return TaskContract(instruction=PROMPTS["writer_prompt"], parse=str.strip,
+                        tools={kind: search(kind) for kind in ("articles", "patents", "references")},
+                        description="cited research note; tools: the three specialists' searches")
+
+
 def objective_config(mode: str = "scalar", weights: Optional[Dict[str, float]] = None,
                      minimize: Optional[List[str]] = None):
     """``None`` for the scalar score, else an ObjectiveConfig over the guide's metrics."""
@@ -135,6 +148,7 @@ def build_trace_problem(
         "stub_llm": make_dummy_llm(AgentStub()),
         "stub_optimizer_llm": make_dummy_llm(OptimizerStub()),
         "stub_proposer": stub_proposer,
+        "task_contract": task_contract(corpus),
     }
     cfg = objective_config(objective_mode, objective_weights, objective_minimize)
     if cfg is not None:

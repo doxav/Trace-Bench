@@ -49,7 +49,7 @@ def load_job_rows(run_dir: str | Path) -> List[Dict[str, Any]]:
         if "params" in meta:
             from trace_bench.results import variant_label
 
-            row["variant"] = variant_label(meta.get("params"))
+            row["variant"] = variant_label(meta.get("params"), meta.get("eval_kwargs"))
         out.append(row)
     return out
 

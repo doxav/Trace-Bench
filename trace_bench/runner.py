@@ -1798,9 +1798,13 @@ class BenchRunner:
                 writer.writeheader()
                 writer.writerows(leaderboard_rows)
 
-        params_by_job = {j.job_id: j.params for j in jobs}
-        aggregate_rows = aggregate_results(
-            [{**row, "variant": variant_label(params_by_job.get(row.get("job_id")))} for row in results])
+        jobs_by_id = {j.job_id: j for j in jobs}
+
+        def _variant(row: Dict[str, Any]) -> str:
+            job = jobs_by_id.get(row.get("job_id"))
+            return variant_label(job.params, job.task.eval_kwargs) if job else ""
+
+        aggregate_rows = aggregate_results([{**row, "variant": _variant(row)} for row in results])
         if aggregate_rows:
             with (self.artifacts.run_dir / "aggregate.csv").open("w", encoding="utf-8", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=AGGREGATE_COLUMNS)

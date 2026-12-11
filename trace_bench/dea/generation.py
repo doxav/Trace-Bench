@@ -222,3 +222,75 @@ class DocumentAgent:
     def __call__(self, batch: str) -> trace.Node:
         """Run the traced generation bundle with the current parameters."""
         return self.generate(batch, self.system_prompt, self.param_json)
+
+
+class OpenRouterChat:
+    """OpenAI-style chat client for generic architectures (``trace_bench.architectures``) on DEA."""
+
+    def __init__(self, options: Options) -> None:
+        self.options = options
+
+    def __call__(self, messages: list[dict[str, str]], **_: Any) -> dict[str, Any]:
+        import requests
+
+        key = os.getenv("OPENROUTER_API_KEY")
+        if not key:
+            raise RuntimeError("Set OPENROUTER_API_KEY before a real OpenRouter run")
+        model = self.options.target_model_id or os.getenv("TRACE_LITELLM_MODEL", "")
+        if not model:
+            raise ValueError("Set target_model_id or llm.model")
+        params = self.options.initial_model_params
+        body = {
+            "model": model.removeprefix("openrouter/"),
+            "messages": messages,
+            "temperature": params.get("generation_temperature", 0),
+            "max_tokens": min(int(params.get("generation_max_tokens", 384)), self.options.max_generation_tokens),
+        }
+        response = requests.post(
+            f"{OPENROUTER}/chat/completions",
+            json=body,
+            timeout=self.options.timeout_seconds,
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def task_contract(options: Options) -> Any:
+    """How a generic architecture writes DEA documents, or why only the native agent can."""
+    if options.optimize_target == "tool":
+        return "tool target: the trainable is the bridge tool configuration, which only the native agent drives"
+    if options.generation_backend != "openrouter":
+        return "generation goes through the OpenWebUI bridge, which only the native agent drives"
+    from trace_bench.architectures import TaskContract
+
+    def render(row: dict[str, Any]) -> str:
+        """The request and, in real mode, bounded excerpts of its sources."""
+        if options.mode != "real":
+            return row["request_prompt"]
+        root = resolve_root(options.repo_root, auto_clone=options.auto_clone)
+        return _with_sources(root, row, options.max_source_chars)
+
+    def pack(batch: str, answers: list[Any], runs: list[dict[str, Any]]) -> dict[str, Any]:
+        """The native agent's output format, with each item's calls, time and usage."""
+        return {
+            "outputs": [
+                {
+                    "row": row,
+                    "candidate_answer": str(answer).strip(),
+                    "latency_s": run["seconds"],
+                    "raw_response": {"trace": {"rounds": [{} for _ in range(run["llm_calls"])],
+                                               "tool_calls": [], "usage": dict(run["usage"])}},
+                }
+                for row, answer, run in zip(json.loads(batch), answers, runs)
+            ]
+        }
+
+    return TaskContract(
+        instruction=options.initial_system_prompt,
+        render=render,
+        split=json.loads,
+        pack=pack,
+        llm=OpenRouterChat(options),
+        description="one document per row of the batch; same output format as the native agent",
+    )

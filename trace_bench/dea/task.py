@@ -11,7 +11,7 @@ from opto.trainer.objectives import ObjectiveConfig
 
 from .data import datasets
 from .evaluation import DocumentGuide
-from .generation import DocumentAgent
+from .generation import DocumentAgent, task_contract
 
 
 @dataclass
@@ -187,6 +187,7 @@ def build_trace_problem(
     )
     return {
         "param": DocumentAgent(options),
+        "task_contract": task_contract(options),
         "guide": DocumentGuide(options, objective),
         "objective_config": objective,
         "cache_bundle": False,

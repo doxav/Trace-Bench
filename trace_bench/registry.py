@@ -507,6 +507,19 @@ def load_task_module(task_id: str, tasks_root: str | Path):
 
 
 def load_task_bundle(task_id: str, tasks_root: str | Path, eval_kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Build a task's bundle. ``eval_kwargs["architecture"]`` (default ``native``) swaps the
+    task's agent for a generic architecture (``trace_bench.architectures``); the task never sees it."""
+    kwargs = dict(eval_kwargs or {})
+    architecture = kwargs.pop("architecture", None)
+    bundle = _load_native_bundle(task_id, tasks_root, kwargs if eval_kwargs is not None else None)
+    if architecture in (None, "", "native"):
+        return bundle
+    from trace_bench.architectures import apply_architecture
+
+    return apply_architecture(bundle, architecture)
+
+
+def _load_native_bundle(task_id: str, tasks_root: str | Path, eval_kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     task_id = _normalize_task_id(task_id)
     if task_id.startswith("terminal_bench:"):
         from trace_bench.terminal_bench.task import build_terminal_bench_bundle

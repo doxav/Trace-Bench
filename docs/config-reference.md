@@ -84,6 +84,11 @@ If you want a stable identifier, set `run_id` explicitly in the config.
 Each task entry requires an `id` (or `key`/`task` as aliases). An optional
 `eval_kwargs` dict is merged on top of the global `eval_kwargs`.
 
+`eval_kwargs.architecture` (`native` by default, or `single_llm`, `harness`,
+`langgraph3`) keeps the task's data and guide and replaces its agent by a
+generic architecture, where the task allows it; the task never receives this
+key. See [Generic architectures](architectures.md).
+
 ### Trainer config
 
 Each trainer entry requires an `id` (or `name`/`trainer`/`key`). Additional

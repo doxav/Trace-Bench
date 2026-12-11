@@ -64,6 +64,8 @@ def default_session(task_id: str, parameters: Sequence[Dict[str, Any]], metrics:
         "trainers": ["PrioritySearch"],
         "seeds": [1, 2, 3],
         "mode": "stub",
+        "architectures": ["native"],
+        "available_targets": [p["name"] for p in parameters],
     }
 
 
@@ -86,7 +88,14 @@ def bench_config(session: Dict[str, Any], replay: Optional[str] = None, match: O
     if obj.get("mode", "scalar") != "scalar":
         eval_kwargs.update({"objective_mode": obj["mode"], "objective_weights": obj.get("weights") or {},
                             "objective_minimize": list(obj.get("minimize") or [])})
-    base: Dict[str, Any] = {"trainable_params": list(session.get("targets") or [])}
+    architectures = list(session.get("architectures") or ["native"])
+    targets = list(session.get("targets") or [])
+    base: Dict[str, Any] = {}
+    if architectures == ["native"]:
+        base["trainable_params"] = targets
+    elif set(targets) != set(session.get("available_targets") or targets):
+        raise ValueError("a target selection names the native agent's parameters: benchmark other "
+                         "architectures with every target selected")
     template = session.get("feedback_template")
     if template and template != "raw":
         base["feedback_template"] = template
@@ -99,7 +108,8 @@ def bench_config(session: Dict[str, Any], replay: Optional[str] = None, match: O
         "runs_dir": runs_dir,
         "mode": session.get("mode", "stub"),
         "seeds": list(session.get("seeds") or [1]),
-        "tasks": [{"id": session["task"], "eval_kwargs": eval_kwargs}],
+        "tasks": [{"id": session["task"], "eval_kwargs": eval_kwargs if a == "native" else {**eval_kwargs, "architecture": a}}
+                  for a in architectures],
         "trainers": [{"id": t, "params_variants": [{**trainer_params.get(t, {}), **v} for v in variants]}
                      for t in session.get("trainers") or []],
     }
@@ -115,8 +125,13 @@ def setup_tab_builder(
     on_start: Optional[Callable[[Dict[str, Any]], str]] = None,
     replay: Optional[str] = None,
     session: Optional[Dict[str, Any]] = None,
+    architectures: Optional[Dict[str, Any]] = None,
 ) -> Callable[[Any, Any], None]:
-    """Return a ``register_ui_tab`` builder. ``param`` lists the targets (default: load ``task_id``)."""
+    """Return a ``register_ui_tab`` builder. ``param`` lists the targets (default: load ``task_id``).
+
+    ``architectures``: ``trace_bench.architectures.applicable_architectures(bundle)``; the
+    applicable ones are offered (native only when omitted), the others listed with their reason.
+    """
     if param is None:
         from trace_bench.registry import load_task_bundle
         from trace_bench.ui.app import _default_tasks_root
@@ -124,6 +139,10 @@ def setup_tab_builder(
         param = load_task_bundle(task_id, _default_tasks_root())["param"]
     params = task_parameters(param)
     state = dict(session or default_session(task_id, params, metrics))
+    state.setdefault("architectures", ["native"])
+    verdicts = dict(architectures or {})
+    arch_choices = ["native"] + [n for n, v in verdicts.items() if n != "native" and v.ok]
+    arch_notes = "\n".join(f"- `{n}`: {v.reason}" for n, v in verdicts.items() if not v.ok)
 
     def build(gr: Any, ctx: Any) -> None:
         gr.Markdown(f"**Task** `{task_id}`. Choose what the optimiser may change, how a result is scored, "
@@ -156,6 +175,11 @@ def setup_tab_builder(
                     sel_top = gr.Number(state["human_selection"]["top_k"], precision=0, label="shortlist size")
                     sel_margin = gr.Number(state["human_selection"]["margin"], label="close-score margin")
         with gr.Row():
+            arch_box = gr.CheckboxGroup(arch_choices, value=[a for a in state["architectures"] if a in arch_choices],
+                                        label="Architectures (applicable)")
+            if arch_notes:
+                gr.Markdown("Not applicable here:\n" + arch_notes)
+        with gr.Row():
             trainer_box = gr.CheckboxGroup(list(trainers), value=[t for t in state["trainers"] if t in trainers],
                                            label="Benchmark trainers")
             seeds = gr.Textbox(",".join(map(str, state["seeds"])), label="Seeds")
@@ -170,9 +194,9 @@ def setup_tab_builder(
         yaml_box = gr.Code(language="yaml", label="Benchmark config (BenchRunner)")
 
         inputs = [targets, mode, weights, minimize, template, fb_mode, fb_k, sel_mode, sel_top, sel_margin,
-                  trainer_box, seeds, steps, cands]
+                  trainer_box, seeds, steps, cands, arch_box]
 
-        def collect(tg, md, w, mn, tpl, fm, fk, sm, st, smg, tr, sd, stp, cd):
+        def collect(tg, md, w, mn, tpl, fm, fk, sm, st, smg, tr, sd, stp, cd, ar):
             try:
                 w = json.loads(w or "{}")
             except ValueError:
@@ -183,6 +207,7 @@ def setup_tab_builder(
                 "human_feedback": {**state["human_feedback"], "policy": fm, "k": int(fk or 0)},
                 "human_selection": {"policy": sm, "top_k": int(st or 1), "margin": float(smg or 0)},
                 "trainers": list(tr or []), "steps": int(stp or 1), "candidates": int(cd or 1),
+                "architectures": list(ar or []) or ["native"],
                 "seeds": [int(x) for x in str(sd).replace(" ", "").split(",") if x.strip().lstrip("-").isdigit()],
             })
             return dict(state)

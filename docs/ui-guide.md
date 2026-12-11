@@ -163,6 +163,18 @@ tail -f runs/<run_id>/jobs/<job_id>/events.jsonl
 
 ---
 
+## Comparing architectures
+
+In *Launch Run*, tick **Architectures** next to the tasks and press **Check
+applicability**: a table shows, for every selected task, which generic
+architectures apply (`single_llm`, `harness`, `langgraph3`) and why the others
+do not. **Build config** then adds one task entry per applicable
+(task, architecture) pair and lists the skipped pairs as comments. The
+*Optimisation setup* tab offers the applicable ones under **Architectures
+(applicable)**. See [Generic architectures](architectures.md).
+
+---
+
 ## Human in the loop: Optimisation setup and Human review tabs
 
 Two tabs, added with `register_ui_tab` by the process that owns the agent

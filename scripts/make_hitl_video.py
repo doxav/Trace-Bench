@@ -11,7 +11,8 @@ research-team task, drives it with Playwright while recording the browser (capti
 page), then adds a title card, the notebook's three result figures and a closing card with the key
 numbers from results.json, and joins everything into one MP4 (1280x720, 30 fps, <= --duration s).
 
-Requirements: playwright (pip) with Chromium or Google Chrome, ffmpeg, Pillow, gradio >= 5.23.
+Requirements: playwright (pip) with Chromium (`python -m playwright install chromium`) or Google Chrome
+(--chrome PATH), ffmpeg on PATH, Pillow, matplotlib, gradio >= 5.23.
 The page is filmed with the DevTools screencast, so Playwright's own ffmpeg download is not needed.
 """
 from __future__ import annotations
@@ -38,8 +39,16 @@ for _var in ("NO_PROXY", "no_proxy"):  # the local UI must not go through an HTT
 
 W, H, FPS = 1280, 720, 30
 ENC = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(FPS)]
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def _font(bold: bool = False) -> str:
+    """DejaVu Sans from matplotlib's own font files: present on Linux, macOS and Windows alike."""
+    from matplotlib import font_manager
+
+    return font_manager.findfont(font_manager.FontProperties(family="DejaVu Sans", weight="bold" if bold else "normal"))
+
+
+FONT, FONT_BOLD = _font(), _font(bold=True)
 
 
 # --------------------------------------------------------------------------- the UI under test
